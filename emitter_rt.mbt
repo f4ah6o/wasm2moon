@@ -3,11 +3,12 @@ pub(all) struct TranspileConfig {
   mod_name : String
   chunk_size : Int
   external_data_threshold : Int // bytes; if total data > threshold, emit data.bin
+  enable_dce : Bool
 }
 
 ///|
 pub fn TranspileConfig::default(mod_name : String) -> TranspileConfig {
-  { mod_name, chunk_size: 250, external_data_threshold: 65536 }
+  { mod_name, chunk_size: 250, external_data_threshold: 65536, enable_dce: true }
 }
 
 ///|
@@ -27,6 +28,7 @@ pub(all) struct TranspileOutput {
 pub(all) struct TranspileStats {
   num_imports : Int
   num_defined_funcs : Int
+  num_dropped_funcs : Int
   num_chunks : Int
   num_canonical_sigs : Int
   total_data_bytes : Int

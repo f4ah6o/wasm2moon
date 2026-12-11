@@ -163,9 +163,34 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     mod_name: "test/demo",
     chunk_size: 1,
     external_data_threshold: 65536,
+    enable_dce: true,
   }
   let out = transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 3)
   assert_eq(out.stats.num_defined_funcs, 3)
   assert_eq(out.stats.num_imports, 1)
+}
+
+///|
+test "dce drops unreachable defined functions" {
+  // Type 0: () -> (i32)
+  // Func 0 (exported): returns 42
+  // Func 1 (unreachable dead func): returns 99
+  let type_sec = [1, 0x60, 0, 1, 0x7F]
+  let func_sec = [2, 0, 0]
+  let export_sec = [1, 4, 0x6D, 0x61, 0x69, 0x6E, 0x00, 0]
+  let f0 = [0, 0x41, 42, 0x0B]
+  let f1 = [0, 0x41, 0xE3, 0x00, 0x0B]
+  let code_sec : Array[Int] = [2]
+  for body in [f0, f1] {
+    code_sec.push(body.length())
+    for b in body {
+      code_sec.push(b)
+    }
+  }
+  let wasm = make_wasm([(1, type_sec), (3, func_sec), (7, export_sec), (10, code_sec)])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(m, @wasm2moon.TranspileConfig::default("test/dce"))
+  assert_eq(out.stats.num_defined_funcs, 1)
+  assert_eq(out.stats.num_dropped_funcs, 1)
 }

@@ -77,6 +77,7 @@ fn main {
       mod_name,
       chunk_size,
       external_data_threshold: 65536,
+      enable_dce: true,
     }
     let out = @w2m.transpile(m, cfg)
     for f in out.files {
@@ -100,7 +101,7 @@ fn main {
       None => ()
     }
     println(
-      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, funcs=\{out.stats.num_defined_funcs}, sigs=\{out.stats.num_canonical_sigs})",
+      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, sigs=\{out.stats.num_canonical_sigs})",
     )
   } catch {
     e => println("error: \{e}")

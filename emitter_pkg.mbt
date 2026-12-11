@@ -265,6 +265,9 @@ fn emit_boot_files(
     }
     for fi = start_f; fi < end_f; fi = fi + 1 {
       let fp = plan.funcs[fi]
+      if fp.chunk_id == -2 {
+        continue
+      }
       reg.write_string("  rt.func_sig[\{fp.wasm_idx}] = \{fp.sig_id}\n")
       reg.write_string("  rt.func_slot[\{fp.wasm_idx}] = \{fp.slot_in_sig}\n")
       match fp.import_field {
@@ -449,20 +452,21 @@ pub fn transpile(
   files.push({ path: "rt/ops.mbt", content: emit_rt_ops() })
   files.push({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan) })
 
-  // chunk_NNN/ packages
-  let num_defined = m.codes.length()
+  // chunk_NNN/ packages (only reachable functions!)
+  let num_live = plan.reachable_def_indices.length()
   let chunk_pkg_content = "import {\n  \"\{cfg.mod_name}/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n"
   for c = 0; c < plan.num_chunks; c = c + 1 {
     let cname = chunk_pkg_name(c)
     files.push({ path: "\{cname}/moon.pkg", content: chunk_pkg_content })
     let start_i = c * plan.chunk_size
-    let end_i = if start_i + plan.chunk_size < num_defined {
+    let end_i = if start_i + plan.chunk_size < num_live {
       start_i + plan.chunk_size
     } else {
-      num_defined
+      num_live
     }
     let sb = StringBuilder(capacity=4096)
-    for def_i = start_i; def_i < end_i; def_i = def_i + 1 {
+    for k = start_i; k < end_i; k = k + 1 {
+      let def_i = plan.reachable_def_indices[k]
       sb.write_string(emit_defined_function(m, plan, def_i))
     }
     files.push({ path: "\{cname}/funcs.mbt", content: sb.to_string() })
@@ -479,7 +483,8 @@ pub fn transpile(
     data_bin,
     stats: {
       num_imports: plan.num_imported_funcs,
-      num_defined_funcs: num_defined,
+      num_defined_funcs: num_live,
+      num_dropped_funcs: plan.num_dropped_funcs,
       num_chunks: plan.num_chunks,
       num_canonical_sigs: plan.canonical_sigs.length(),
       total_data_bytes: plan.total_data_bytes,

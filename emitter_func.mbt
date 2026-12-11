@@ -3,7 +3,7 @@ priv struct FuncPlan {
   wasm_idx : Int
   sig_id : Int
   slot_in_sig : Int
-  chunk_id : Int // -1 for imported
+  chunk_id : Int // -1 for imported, -2 for dead/dropped
   mbt_name : String
   import_field : String? // field name on Host struct if imported
 }
@@ -13,6 +13,8 @@ priv struct ModulePlan {
   mod_name : String
   chunk_size : Int
   num_chunks : Int
+  num_dropped_funcs : Int
+  reachable_def_indices : Array[Int]
   canonical_sigs : Array[FuncType]
   type_to_sig : Array[Int] // wasm type_idx -> canonical sig_id
   sig_counts : Array[Int] // number of functions per canonical sig_id
@@ -130,27 +132,49 @@ fn build_module_plan(
 
   let chunk_size = if cfg.chunk_size <= 0 { 250 } else { cfg.chunk_size }
   let num_defined = m.func_type_indices.length()
-  let num_chunks = if num_defined == 0 {
-    0
+  let reachable = if cfg.enable_dce {
+    compute_reachable_funcs(m, num_imported_funcs)
   } else {
-    (num_defined + chunk_size - 1) / chunk_size
+    FixedArray::make(num_imported_funcs + num_defined, true)
   }
+  let reachable_def_indices : Array[Int] = []
+  let mut num_dropped_funcs = 0
 
   for i = 0; i < num_defined; i = i + 1 {
+    let fidx = num_imported_funcs + i
     let tidx = m.func_type_indices[i]
     let sid = type_to_sig[tidx]
-    let slot = sig_counts[sid]
-    sig_counts[sid] = slot + 1
-    let fidx = num_imported_funcs + i
-    let chunk_id = i / chunk_size
-    funcs.push({
-      wasm_idx: fidx,
-      sig_id: sid,
-      slot_in_sig: slot,
-      chunk_id,
-      mbt_name: "f_" + fidx.to_string(),
-      import_field: None,
-    })
+    if reachable[fidx] {
+      let live_idx = reachable_def_indices.length()
+      reachable_def_indices.push(i)
+      let slot = sig_counts[sid]
+      sig_counts[sid] = slot + 1
+      let chunk_id = live_idx / chunk_size
+      funcs.push({
+        wasm_idx: fidx,
+        sig_id: sid,
+        slot_in_sig: slot,
+        chunk_id,
+        mbt_name: "f_" + fidx.to_string(),
+        import_field: None,
+      })
+    } else {
+      num_dropped_funcs += 1
+      funcs.push({
+        wasm_idx: fidx,
+        sig_id: sid,
+        slot_in_sig: -1,
+        chunk_id: -2,
+        mbt_name: "f_" + fidx.to_string(),
+        import_field: None,
+      })
+    }
+  }
+  let num_live = reachable_def_indices.length()
+  let num_chunks = if num_live == 0 {
+    0
+  } else {
+    (num_live + chunk_size - 1) / chunk_size
   }
 
   let mut total_data_bytes = 0
@@ -163,6 +187,8 @@ fn build_module_plan(
     mod_name: cfg.mod_name,
     chunk_size,
     num_chunks,
+    num_dropped_funcs,
+    reachable_def_indices,
     canonical_sigs,
     type_to_sig,
     sig_counts,
@@ -267,7 +293,7 @@ fn FuncEmitter::push_val(
   vt : ValType,
   expr : String,
 ) -> Unit {
-  if expr.length() <= 100 {
+  if expr.length() <= 240 {
     self.stack.push((vt, Some(expr)))
   } else {
     let depth = self.stack.length()
