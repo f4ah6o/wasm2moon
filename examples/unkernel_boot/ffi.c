@@ -4,10 +4,13 @@
 #include <time.h>
 #include <stdint.h>
 #include <pthread.h>
+#include <unistd.h>
+#include <poll.h>
+#include <fcntl.h>
 #include "moonbit.h"
 
 // ============================================================================
-// File I/O, Console, Clock
+// File I/O, Console, Clock, Persistent Block Device I/O
 // ============================================================================
 
 moonbit_bytes_t boot_read_file(moonbit_bytes_t path_bytes) {
@@ -29,6 +32,58 @@ moonbit_bytes_t boot_read_file(moonbit_bytes_t path_bytes) {
   return buf;
 }
 
+int32_t boot_blk_open(moonbit_bytes_t path_bytes) {
+  int32_t plen = Moonbit_array_length(path_bytes);
+  char *path = (char *)malloc((size_t)plen + 1);
+  memcpy(path, path_bytes, (size_t)plen);
+  path[plen] = '\0';
+  int fd = open(path, O_RDWR);
+  free(path);
+  return (int32_t)fd;
+}
+
+int32_t boot_blk_pwrite_slice(
+  int32_t fd,
+  int64_t disk_off,
+  moonbit_bytes_t data,
+  int32_t src_off,
+  int32_t len
+) {
+  if (fd < 0 || len <= 0) return 0;
+  size_t written = 0;
+  while (written < (size_t)len) {
+    ssize_t n = pwrite(
+      fd,
+      (const uint8_t *)data + src_off + written,
+      (size_t)len - written,
+      (off_t)(disk_off + (int64_t)written)
+    );
+    if (n <= 0) return -1;
+    written += (size_t)n;
+  }
+  return (int32_t)written;
+}
+
+int32_t boot_blk_pwrite_zero(int32_t fd, int64_t disk_off, int32_t len) {
+  if (fd < 0 || len <= 0) return 0;
+  uint8_t zeros[4096];
+  memset(zeros, 0, sizeof(zeros));
+  size_t done = 0;
+  while (done < (size_t)len) {
+    size_t chunk = (size_t)len - done;
+    if (chunk > sizeof(zeros)) chunk = sizeof(zeros);
+    ssize_t n = pwrite(fd, zeros, chunk, (off_t)(disk_off + (int64_t)done));
+    if (n <= 0) return -1;
+    done += (size_t)n;
+  }
+  return 0;
+}
+
+int32_t boot_blk_fsync(int32_t fd) {
+  if (fd < 0) return 0;
+  return fsync(fd);
+}
+
 void boot_write_stdout(moonbit_bytes_t data, int32_t len) {
   if (len > 0) {
     fwrite(data, 1, (size_t)len, stdout);
@@ -40,6 +95,34 @@ int64_t boot_clock_ns(int32_t clock_id) {
   struct timespec ts;
   clock_gettime(clock_id == 0 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &ts);
   return (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
+}
+
+moonbit_bytes_t boot_read_stdin(int32_t max_len) {
+  if (max_len <= 0) return moonbit_make_bytes(0, 0);
+  struct pollfd pfd;
+  pfd.fd = 0;
+  pfd.events = POLLIN;
+  pfd.revents = 0;
+  int r = poll(&pfd, 1, 0);
+  if (r <= 0 || !(pfd.revents & POLLIN)) {
+    return moonbit_make_bytes(0, 0);
+  }
+  if (max_len > 4096) max_len = 4096;
+  uint8_t tmp[4096];
+  ssize_t n = read(0, tmp, (size_t)max_len);
+  if (n <= 0) return moonbit_make_bytes(0, 0);
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)n, 0);
+  memcpy(out, tmp, (size_t)n);
+  return out;
+}
+
+int32_t boot_poll_stdin(int32_t timeout_ms) {
+  struct pollfd pfd;
+  pfd.fd = 0;
+  pfd.events = POLLIN;
+  pfd.revents = 0;
+  int r = poll(&pfd, 1, timeout_ms);
+  return (r > 0 && (pfd.revents & POLLIN)) ? 1 : 0;
 }
 
 void boot_exit(int32_t code) {
@@ -214,4 +297,19 @@ int64_t boot_wasm_switch_to(
   int64_t ret = cur->from_prev;
   pthread_mutex_unlock(&g_sched_mu);
   return ret;
+}
+
+/* Pin long-lived Runtime/Memory/Host objects as immortal (rc = -1) to work around
+   moonc v1.0.0-rc1 Perceus RC bug on borrowed struct fields in noreturn functions. */
+void boot_pin_immortal(void *ptr) {
+  if (!ptr) return;
+  struct moonbit_object *h = Moonbit_object_header(ptr);
+  h->rc = (h->rc & 0x1f) | ((int32_t)(-1) << 5);
+}
+
+void boot_pin_immortal_mem_all(void *mem_ptr) {
+  if (!mem_ptr) return;
+  boot_pin_immortal(mem_ptr);
+  void *data_ptr = *(void **)mem_ptr;
+  if (data_ptr) boot_pin_immortal(data_ptr);
 }

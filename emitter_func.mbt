@@ -597,8 +597,8 @@ fn FuncEmitter::emit_instr(
       }
     }
     If(bt, then_body, else_body) => {
-      let (cond, _) = self.pop_slot()
       self.flush_stack()
+      let (cond, _) = self.pop_slot()
       let (params, results) = self.block_sig(bt)
       let base = self.stack.length() - params.length()
       let lbl = self.next_label("i")
@@ -671,12 +671,14 @@ fn FuncEmitter::emit_instr(
       self.is_unreachable = true
     }
     BrIf(depth) => {
+      self.flush_stack()
       let (cond, _) = self.pop_slot()
       self.line("if \{cond} != 0 {")
       self.emit_branch(depth)
       self.line("}")
     }
     BrTable(targets, def) => {
+      self.flush_stack()
       let (idx, _) = self.pop_slot()
       self.line("match \{idx} {")
       for i = 0; i < targets.length(); i = i + 1 {
