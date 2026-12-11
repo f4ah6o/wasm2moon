@@ -28,17 +28,20 @@ fn make_wasm(sections : Array[(Int32, Array[Int32])]) -> Bytes {
 }
 
 ///|
+fn find_file(
+  files : Array[@wasm2moon.GeneratedFile],
+  suffix : String,
+) -> String? {
+  for f in files {
+    if f.path.has_suffix(suffix) {
+      return Some(f.content)
+    }
+  }
+  None
+}
+
+///|
 test "decode and transpile fib + memory + br_table + call_indirect + host import" {
-  // Build a real Wasm module with:
-  // - Type 0: (i32) -> (i32)
-  // - Type 1: (i32, i32) -> (i32)
-  // - Import 0: env.host_add : type 1
-  // - Func 1 (def 0): fib(n: i32) -> i32 using loop + br_if
-  // - Func 2 (def 1): mem_sum(base, len) -> i32 using memory load/store + call host_add
-  // - Func 3 (def 2): dispatch(idx, x) -> i32 using br_table + call_indirect
-  // - Table 0: funcref min 2, Elem: [1, 1]
-  // - Memory 0: min 1, Data: at offset 0, [10, 0, 0, 0, 20, 0, 0, 0, 12, 0, 0, 0]
-  // - Export: "fib" -> 1, "mem_sum" -> 2, "dispatch" -> 3, "memory" -> 0
   let type_sec = [
     2, // 2 types
      0x60, 1, 0x7F, 1, 0x7F, // type 0: (i32) -> (i32)
@@ -64,54 +67,23 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
      2, 1, 1, // [func 1, func 1]
   ]
 
-  // Func 1: iterative fib(n) -> i32
-  // locals: 3 x i32 (l1=a=0, l2=b=1, l3=tmp)
   let fib_body = [
     1, 3, 0x7F, // 1 decl: 3 x i32
-     0x41, 0, 0x21, 1, // l1 = 0
-     0x41, 1, 0x21, 2, // l2 = 1
-     0x02, 0x40, // block
-     0x03, 0x40, // loop
-     0x20, 0, 0x45, 0x0D, 1, // if l0 == 0 br 1 (break block)
-     0x20, 1, 0x20, 2, 0x6A, 0x21, 3, // l3 = l1 + l2
-     0x20, 2, 0x21, 1, // l1 = l2
-     0x20, 3, 0x21, 2, // l2 = l3
-     0x20, 0, 0x41, 1, 0x6B, 0x21, 0, // l0 = l0 - 1
-     0x0C, 0, // br 0 (continue loop)
-     0x0B, 0x0B, 0x20, 1, // return l1
-     0x0B,
+     0x41, 0, 0x21, 1, 0x41, 1, 0x21, 2, 0x02, 0x40, 0x03, 0x40, 0x20, 0, 0x45, 0x0D,
+    1, 0x20, 1, 0x20, 2, 0x6A, 0x21, 3, 0x20, 2, 0x21, 1, 0x20, 3, 0x21, 2, 0x20,
+    0, 0x41, 1, 0x6B, 0x21, 0, 0x0C, 0, 0x0B, 0x0B, 0x20, 1, 0x0B,
   ]
 
-  // Func 2: mem_sum(base, count) -> sum of count i32s via host_add(acc, mem[base + i*4])
-  // locals: 2 x i32 (l2=acc, l3=i)
   let mem_sum_body = [
-    1, 2, 0x7F, 0x02, 0x40, 0x03, 0x40, 0x20, 3, 0x20, 1, 0x4E, 0x0D, 1, // if l3 >= l1 break
-     0x20, 2, // acc
-     0x20, 0, 0x20, 3, 0x41, 2, 0x74, 0x6A, // base + (i << 2)
-     0x28, 2, 0, // i32.load align=2 offset=0
-     0x10, 0, // call host_add (func 0)
-     0x21, 2, // acc = ...
-     0x20, 3, 0x41, 1, 0x6A, 0x21, 3, // i += 1
-     0x0C, 0, 0x0B, 0x0B, 0x20, 2, 0x0B,
+    1, 2, 0x7F, 0x02, 0x40, 0x03, 0x40, 0x20, 3, 0x20, 1, 0x4E, 0x0D, 1, 0x20, 2,
+    0x20, 0, 0x20, 3, 0x41, 2, 0x74, 0x6A, 0x28, 2, 0, 0x10, 0, 0x21, 2, 0x20, 3,
+    0x41, 1, 0x6A, 0x21, 3, 0x0C, 0, 0x0B, 0x0B, 0x20, 2, 0x0B,
   ]
 
-  // Func 3: dispatch(mode, x) -> i32
-  // br_table on mode: 0 => fib(x) via call_indirect, 1 => x * 2, default => x + 100
   let dispatch_body = [
-    0, // 0 locals
-     0x02, 0x40, // outer (default)
-     0x02, 0x40, // case 1
-     0x02, 0x40, // case 0
-     0x20, 0, // mode
-     0x0E, 2, 0, 1, 2, // br_table [0, 1] default 2
-     0x0B,
-    // case 0: call_indirect type 0 table 0 (x, idx=0)
-     0x20, 1, 0x41, 0, 0x11, 0, 0, 0x0F, 0x0B,
-    // case 1: x * 2
-     0x20, 1, 0x41, 2, 0x6C, 0x0F, 0x0B,
-    // default: x + 100
-     0x20, 1, 0x41, 0xE4, 0x00, 0x6A, // i32.const 100 (sleb128: 0xE4 0x00)
-     0x0B,
+    0, 0x02, 0x40, 0x02, 0x40, 0x02, 0x40, 0x20, 0, 0x0E, 2, 0, 1, 2, 0x0B, 0x20,
+    1, 0x41, 0, 0x11, 0, 0, 0x0F, 0x0B, 0x20, 1, 0x41, 2, 0x6C, 0x0F, 0x0B, 0x20,
+    1, 0x41, 0xE4, 0x00, 0x6A, 0x0B,
   ]
 
   let code_sec : Array[Int32] = [3]
@@ -123,8 +95,7 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
   }
 
   let data_sec = [
-    1, 0, 0x41, 0, 0x0B, // active mem 0 offset 0
-     12, 10, 0, 0, 0, 20, 0, 0, 0, 12, 0, 0, 0,
+    1, 0, 0x41, 0, 0x0B, 12, 10, 0, 0, 0, 20, 0, 0, 0, 12, 0, 0, 0,
   ]
 
   let wasm = make_wasm([
@@ -144,7 +115,6 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
   assert_eq(m.codes.length(), 3)
   assert_eq(m.exports.length(), 4)
 
-  // Force cross-chunk calls by setting chunk_size = 1
   let cfg : @wasm2moon.TranspileConfig = {
     mod_name: "test/demo",
     chunk_size: 1,
@@ -159,9 +129,6 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
 
 ///|
 test "dce drops unreachable defined functions" {
-  // Type 0: () -> (i32)
-  // Func 0 (exported): returns 42
-  // Func 1 (unreachable dead func): returns 99
   let type_sec = [1, 0x60, 0, 1, 0x7F]
   let func_sec = [2, 0, 0]
   let export_sec = [1, 4, 0x6D, 0x61, 0x69, 0x6E, 0x00, 0]
@@ -187,4 +154,151 @@ test "dce drops unreachable defined functions" {
   )
   assert_eq(out.stats.num_defined_funcs, 1)
   assert_eq(out.stats.num_dropped_funcs, 1)
+}
+
+///|
+test "br_if flushes pending stack values before branch condition" {
+  // Regression test for the BrIf virtual-stack flush bug:
+  // (func (export "f") (param $x i32) (param $c i32) (result i32)
+  //   (block $b (result i32)
+  //     (local.get $x)
+  //     (i32.const 7)
+  //     (i32.add)           ;; pending expression on virtual stack
+  //     (local.get $c)
+  //     (br_if $b)          ;; must flush (l_0 + 7) to s_i32_0 BEFORE `if s_i32_1 != 0`
+  //     (i32.const 1)
+  //     (i32.add)
+  //   )
+  // )
+  let type_sec = [1, 0x60, 2, 0x7F, 0x7F, 1, 0x7F]
+  let func_sec = [1, 0]
+  let export_sec = [1, 1, 0x66, 0x00, 0]
+  let f0 = [
+    0, 0x02, 0x7F, 0x20, 0, 0x41, 7, 0x6A, 0x20, 1, 0x0D, 0, 0x41, 1, 0x6A, 0x0B,
+    0x0B,
+  ]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/br_if"),
+  )
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  let flush_pos = funcs.find("s_i32_0 = (l_0 + (7))").unwrap()
+  let if_pos = funcs.find("if s_i32_1 != 0").unwrap()
+  assert_true(flush_pos < if_pos)
+}
+
+///|
+test "if/else multi-value, i64 unsigned compare, sign-ext, and bulk-memory" {
+  let type_sec = [
+    3, 0x60, 2, 0x7E, 0x7E, 2, 0x7F, 0x7E, // type 0: (i64, i64) -> (i32, i64)
+     0x60, 2, 0x7F, 0x7F, 1, 0x7F, // type 1: (i32, i32) -> (i32)
+     0x60, 0, 2, 0x7F, 0x7E, // type 2: () -> (i32, i64)
+  ]
+  let func_sec = [2, 0, 1]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [
+    2, 2, 0x6D, 0x76, 0x00, 0, // "mv" -> func 0
+     4, 0x62, 0x75, 0x6C, 0x6B, 0x00, 1, // "bulk" -> func 1
+  ]
+
+  let f0_mv = [
+    0, 0x20, 0, 0x20, 1, 0x54, // i64.lt_u
+     0x04, 0x02, // if (type 2: () -> (i32, i64))
+     0x41, 0x7F, // i32.const -1
+     0xC0, // i32.extend8_s
+     0x20, 0, 0xC4, // i64.extend32_s
+     0x05, // else
+     0x41, 1, 0x20, 1, 0xC3, // i64.extend16_s
+     0x0B, 0x0B,
+  ]
+
+  let f1_bulk = [
+    0, 0x41, 0, 0x20, 0, 0x41, 64, 0xFC, 11, 0, // memory.fill(0, l0, 64)
+     0x41, 64, 0x41, 0, 0x41, 64, 0xFC, 10, 0, 0, // memory.copy(64, 0, 64)
+     0x3F, 0, // memory.size
+     0x20, 1, 0x40, 0, // memory.grow(l1)
+     0x6A, 0x0B,
+  ]
+
+  let code_sec : Array[Int32] = [2]
+  for body in [f0_mv, f1_bulk] {
+    code_sec.push(body.length())
+    for b in body {
+      code_sec.push(b)
+    }
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/features"),
+  )
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("reinterpret_as_uint64() < "))
+  assert_true(funcs.contains("@rt.i32_extend8_s("))
+  assert_true(funcs.contains("@rt.i64_extend32_s("))
+  assert_true(funcs.contains("rt.mem.fill("))
+  assert_true(funcs.contains("rt.mem.copy("))
+  assert_true(funcs.contains("rt.mem.grow("))
+}
+
+///|
+test "external_data_threshold emits data.bin when exceeded" {
+  let type_sec = [1, 0x60, 0, 0]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x00, 1]
+  let export_sec = [1, 4, 0x69, 0x6E, 0x69, 0x74, 0x00, 0]
+  let f0 = [0, 0x0B]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let data_sec = [
+    1, 0, 0x41, 0, 0x0B, 16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16,
+  ]
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+    (11, data_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+
+  let cfg_ext : @wasm2moon.TranspileConfig = {
+    mod_name: "test/extdata",
+    chunk_size: 16,
+    external_data_threshold: 8,
+    enable_dce: true,
+  }
+  let out_ext = @wasm2moon.transpile(m, cfg_ext)
+  assert_true(out_ext.data_bin is Some(_))
+  assert_eq(out_ext.stats.total_data_bytes, 16)
+
+  let cfg_inl : @wasm2moon.TranspileConfig = {
+    mod_name: "test/inldata",
+    chunk_size: 16,
+    external_data_threshold: 64,
+    enable_dce: true,
+  }
+  let out_inl = @wasm2moon.transpile(m, cfg_inl)
+  assert_true(out_inl.data_bin is None)
 }
