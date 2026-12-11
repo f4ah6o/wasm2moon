@@ -70,10 +70,16 @@ fn main {
   let initrd_open : Ref[Bool] = Ref(false)
   let rng_state : Ref[Int64] = Ref(0x123456789ABCDEF0L)
   let vsock = VsockHost::new()
+  let kwblk = KwBlk::new()
   let disk_img = boot_read_file(b"disk.img")
-  let kwblk = KwBlk::new(disk_img)
-  if kwblk.enabled {
-    println("[moon-linux] Attached kwblk disk.img (\{disk_img.length()} bytes, \{kwblk.sectors} sectors)")
+  let d0 = kwblk.attach(b"disk.img", disk_img)
+  if d0 >= 0 {
+    println("[moon-linux] Attached kwblk#\{d0} disk.img (\{disk_img.length()} bytes, fd=\{kwblk.disks[d0].fd})")
+  }
+  let data_img = boot_read_file(b"data.img")
+  let d1 = kwblk.attach(b"data.img", data_img)
+  if d1 >= 0 {
+    println("[moon-linux] Attached kwblk#\{d1} data.img (\{data_img.length()} bytes, fd=\{kwblk.disks[d1].fd})")
   }
 
   let host : @rt.Host = {
