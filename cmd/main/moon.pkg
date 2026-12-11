@@ -1,0 +1,12 @@
+import {
+  "f4ah6o/wasm2moon" @w2m,
+  "moonbitlang/core/env",
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"
+
+options(
+  "native-stub": ["ffi.c"],
+)

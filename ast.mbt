@@ -1,0 +1,382 @@
+///|
+pub(all) enum ValType {
+  I32
+  I64
+  F32
+  F64
+  V128
+  FuncRef
+  ExternRef
+} derive(Eq, Show, Hash)
+
+///|
+pub(all) struct FuncType {
+  params : Array[ValType]
+  results : Array[ValType]
+} derive(Eq, Show)
+
+///|
+pub(all) enum BlockType {
+  Empty
+  Val(ValType)
+  TypeIdx(Int)
+} derive(Eq, Show)
+
+///|
+pub(all) struct Limits {
+  min : Int
+  max : Int?
+  is_memory64 : Bool
+  shared : Bool
+} derive(Eq, Show)
+
+///|
+pub(all) enum ImportDesc {
+  Func(Int) // type index
+  Table(ValType, Limits)
+  Memory(Limits)
+  Global(ValType, Bool) // valtype, mutable
+} derive(Eq, Show)
+
+///|
+pub(all) struct Import {
+  module_name : String
+  name : String
+  desc : ImportDesc
+} derive(Eq, Show)
+
+///|
+pub(all) enum ExportKind {
+  Func
+  Table
+  Memory
+  Global
+} derive(Eq, Show)
+
+///|
+pub(all) struct Export {
+  name : String
+  kind : ExportKind
+  index : Int
+} derive(Eq, Show)
+
+///|
+pub(all) struct GlobalDef {
+  val_type : ValType
+  is_mut : Bool
+  init : Array[Instr]
+} derive(Show)
+
+///|
+pub(all) struct TableDef {
+  elem_type : ValType
+  limits : Limits
+} derive(Show)
+
+///|
+pub(all) enum ElemMode {
+  Passive
+  Active(Int, Array[Instr]) // table_idx, offset_expr
+  Declarative
+} derive(Show)
+
+///|
+pub(all) struct ElemSeg {
+  mode : ElemMode
+  elem_type : ValType
+  func_indices : Array[Int] // -1 for ref.null
+} derive(Show)
+
+///|
+pub(all) enum DataMode {
+  Passive
+  Active(Int, Array[Instr]) // mem_idx, offset_expr
+} derive(Show)
+
+///|
+pub(all) struct DataSeg {
+  mode : DataMode
+  data : Bytes
+} derive(Show)
+
+///|
+pub(all) struct MemArg {
+  align : Int
+  offset : Int
+} derive(Eq, Show)
+
+///|
+pub(all) enum Instr {
+  // Control
+  Unreachable
+  Nop
+  Block(BlockType, Array[Instr])
+  Loop(BlockType, Array[Instr])
+  If(BlockType, Array[Instr], Array[Instr])
+  Br(Int)
+  BrIf(Int)
+  BrTable(Array[Int], Int)
+  Return
+  Call(Int)
+  CallIndirect(Int, Int) // type_idx, table_idx
+
+  // Reference
+  RefNull(ValType)
+  RefIsNull
+  RefFunc(Int)
+
+  // Parametric
+  Drop
+  Select(Array[ValType]?)
+
+  // Variable
+  LocalGet(Int)
+  LocalSet(Int)
+  LocalTee(Int)
+  GlobalGet(Int)
+  GlobalSet(Int)
+
+  // Table
+  TableGet(Int)
+  TableSet(Int)
+  TableInit(Int, Int) // elem_idx, table_idx
+  ElemDrop(Int)
+  TableCopy(Int, Int) // dst, src
+  TableGrow(Int)
+  TableSize(Int)
+  TableFill(Int)
+
+  // Memory
+  I32Load(MemArg)
+  I64Load(MemArg)
+  F32Load(MemArg)
+  F64Load(MemArg)
+  I32Load8S(MemArg)
+  I32Load8U(MemArg)
+  I32Load16S(MemArg)
+  I32Load16U(MemArg)
+  I64Load8S(MemArg)
+  I64Load8U(MemArg)
+  I64Load16S(MemArg)
+  I64Load16U(MemArg)
+  I64Load32S(MemArg)
+  I64Load32U(MemArg)
+  I32Store(MemArg)
+  I64Store(MemArg)
+  F32Store(MemArg)
+  F64Store(MemArg)
+  I32Store8(MemArg)
+  I32Store16(MemArg)
+  I64Store8(MemArg)
+  I64Store16(MemArg)
+  I64Store32(MemArg)
+  MemorySize(Int)
+  MemoryGrow(Int)
+  MemoryInit(Int, Int) // data_idx, mem_idx
+  DataDrop(Int)
+  MemoryCopy(Int, Int) // dst, src
+  MemoryFill(Int)
+
+  // Constants
+  I32Const(Int)
+  I64Const(Int64)
+  F32Const(Float)
+  F64Const(Double)
+
+  // i32 comparisons
+  I32Eqz
+  I32Eq
+  I32Ne
+  I32LtS
+  I32LtU
+  I32GtS
+  I32GtU
+  I32LeS
+  I32LeU
+  I32GeS
+  I32GeU
+
+  // i64 comparisons
+  I64Eqz
+  I64Eq
+  I64Ne
+  I64LtS
+  I64LtU
+  I64GtS
+  I64GtU
+  I64LeS
+  I64LeU
+  I64GeS
+  I64GeU
+
+  // f32 comparisons
+  F32Eq
+  F32Ne
+  F32Lt
+  F32Gt
+  F32Le
+  F32Ge
+
+  // f64 comparisons
+  F64Eq
+  F64Ne
+  F64Lt
+  F64Gt
+  F64Le
+  F64Ge
+
+  // i32 numeric
+  I32Clz
+  I32Ctz
+  I32Popcnt
+  I32Add
+  I32Sub
+  I32Mul
+  I32DivS
+  I32DivU
+  I32RemS
+  I32RemU
+  I32And
+  I32Or
+  I32Xor
+  I32Shl
+  I32ShrS
+  I32ShrU
+  I32Rotl
+  I32Rotr
+
+  // i64 numeric
+  I64Clz
+  I64Ctz
+  I64Popcnt
+  I64Add
+  I64Sub
+  I64Mul
+  I64DivS
+  I64DivU
+  I64RemS
+  I64RemU
+  I64And
+  I64Or
+  I64Xor
+  I64Shl
+  I64ShrS
+  I64ShrU
+  I64Rotl
+  I64Rotr
+
+  // f32 numeric
+  F32Abs
+  F32Neg
+  F32Ceil
+  F32Floor
+  F32Trunc
+  F32Nearest
+  F32Sqrt
+  F32Add
+  F32Sub
+  F32Mul
+  F32Div
+  F32Min
+  F32Max
+  F32Copysign
+
+  // f64 numeric
+  F64Abs
+  F64Neg
+  F64Ceil
+  F64Floor
+  F64Trunc
+  F64Nearest
+  F64Sqrt
+  F64Add
+  F64Sub
+  F64Mul
+  F64Div
+  F64Min
+  F64Max
+  F64Copysign
+
+  // Conversions
+  I32WrapI64
+  I32TruncF32S
+  I32TruncF32U
+  I32TruncF64S
+  I32TruncF64U
+  I64ExtendI32S
+  I64ExtendI32U
+  I64TruncF32S
+  I64TruncF32U
+  I64TruncF64S
+  I64TruncF64U
+  F32ConvertI32S
+  F32ConvertI32U
+  F32ConvertI64S
+  F32ConvertI64U
+  F32DemoteF64
+  F64ConvertI32S
+  F64ConvertI32U
+  F64ConvertI64S
+  F64ConvertI64U
+  F64PromoteF32
+  I32ReinterpretF32
+  I64ReinterpretF64
+  F32ReinterpretI32
+  F64ReinterpretI64
+
+  // Sign-extension (0xC0..0xC4)
+  I32Extend8S
+  I32Extend16S
+  I64Extend8S
+  I64Extend16S
+  I64Extend32S
+
+  // Saturating float-to-int (0xFC 0..7)
+  I32TruncSatF32S
+  I32TruncSatF32U
+  I32TruncSatF64S
+  I32TruncSatF64U
+  I64TruncSatF32S
+  I64TruncSatF32U
+  I64TruncSatF64S
+  I64TruncSatF64U
+} derive(Show)
+
+///|
+pub(all) struct FuncBody {
+  locals : Array[ValType] // non-parameter locals, flattened
+  body : Array[Instr]
+} derive(Show)
+
+///|
+pub(all) struct CustomSection {
+  name : String
+  data : Bytes
+}
+
+///|
+pub(all) struct WasmModule {
+  types : Array[FuncType]
+  imports : Array[Import]
+  func_type_indices : Array[Int] // for defined functions only
+  tables : Array[TableDef]
+  memories : Array[Limits]
+  globals : Array[GlobalDef]
+  exports : Array[Export]
+  start : Int?
+  elems : Array[ElemSeg]
+  codes : Array[FuncBody]
+  datas : Array[DataSeg]
+  customs : Array[CustomSection]
+  func_names : Map[Int, String]
+}
+
+///|
+pub(all) suberror DecodeError {
+  DecodeError(String)
+} derive(Show)
+
+///|
+pub(all) suberror TranspileError {
+  TranspileError(String)
+} derive(Show)

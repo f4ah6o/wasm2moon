@@ -1,0 +1,12 @@
+import {
+  "f4ah6o/linuxwasm2moon/boot" @boot,
+  "f4ah6o/linuxwasm2moon/rt" @rt,
+}
+
+pkgtype(kind: "executable")
+
+supported_targets = "native"
+
+options(
+  "native-stub": ["ffi.c"],
+)

@@ -1,0 +1,246 @@
+///|
+#borrow(path)
+extern "C" fn boot_read_file(path : Bytes) -> Bytes = "boot_read_file"
+
+///|
+#borrow(data)
+extern "C" fn boot_write_stdout(data : Bytes, len : Int) -> Unit = "boot_write_stdout"
+
+///|
+extern "C" fn boot_clock_ns(clock_id : Int) -> Int64 = "boot_clock_ns"
+
+///|
+extern "C" fn boot_exit(code : Int) -> Unit = "boot_exit"
+
+///|
+fn write_cstr(mem : @rt.Memory, addr : Int, s : Bytes) -> Unit {
+  mem.write_bytes(addr, s)
+  mem.store_8(addr + s.length(), 0)
+}
+
+///|
+fn main {
+  println("[moon-linux] Loading data.bin and initrd.bin...")
+  let data_bin = boot_read_file(b"data.bin")
+  let initrd_bin = boot_read_file(b"initrd.bin")
+  println(
+    "[moon-linux] data.bin=\{data_bin.length()} bytes, initrd.bin=\{initrd_bin.length()} bytes",
+  )
+
+  let arg0 = b"vmlinux"
+  let arg1 = b"console=hvc0 rdinit=/init"
+  let initrd_pos : Ref[Int] = Ref::new(0)
+  let initrd_open : Ref[Bool] = Ref::new(false)
+  let rng_state : Ref[Int64] = Ref::new(0x123456789ABCDEF0L)
+
+  let host : @rt.Host = {
+    unkernel_wasm_switch_to: fn(_rt, prev, next, is_new, prev_dead) {
+      println(
+        "\n[moon-linux] >>> REACHED wasm_switch_to(prev=\{prev}, next=\{next}, is_new=\{is_new}, prev_dead=\{prev_dead})! Early Linux kernel boot succeeded! <<<",
+      )
+      boot_exit(0)
+      prev
+    },
+    unkernel_wasm_snapshot_point: fn(_rt, _a, _b, _c, _d) { 0 },
+    unkernel_wasm_dump_stacktrace: fn(_rt, _a, _b) { () },
+    wasi_snapshot_preview1_random_get: fn(rt, buf, len) {
+      for i = 0; i < len; i = i + 1 {
+        let mut x = rng_state.val
+        x = x ^ (x << 13)
+        x = x ^ (x.reinterpret_as_uint64() >> 7).reinterpret_as_int64()
+        x = x ^ (x << 17)
+        rng_state.val = x
+        rt.mem.store_8(buf + i, (x & 0xFFL).to_int())
+      }
+      0
+    },
+    wasi_snapshot_preview1_clock_time_get: fn(rt, id, _prec, out_ptr) {
+      rt.mem.store_i64(out_ptr, boot_clock_ns(id))
+      0
+    },
+    wasi_snapshot_preview1_proc_exit: fn(_rt, code) {
+      println("\n[moon-linux] proc_exit(\{code})")
+      boot_exit(code)
+    },
+    wasi_snapshot_preview1_fd_write: fn(rt, fd, iovs, iovs_len, nwritten_ptr) {
+      let mut total = 0
+      for i = 0; i < iovs_len; i = i + 1 {
+        let ptr = rt.mem.load_i32(iovs + i * 8)
+        let len = rt.mem.load_i32(iovs + i * 8 + 4)
+        if (fd == 1 || fd == 2) && len > 0 {
+          let buf = FixedArray::make(len, b'\x00')
+          for j = 0; j < len; j = j + 1 {
+            buf[j] = rt.mem.data[ptr + j]
+          }
+          boot_write_stdout(Bytes::from_array(buf), len)
+        }
+        total += len
+      }
+      rt.mem.store_i32(nwritten_ptr, total)
+      0
+    },
+    wasi_snapshot_preview1_fd_read: fn(rt, fd, iovs, iovs_len, nread_ptr) {
+      if fd == 4 && initrd_open.val {
+        let mut total = 0
+        for i = 0; i < iovs_len; i = i + 1 {
+          let ptr = rt.mem.load_i32(iovs + i * 8)
+          let len = rt.mem.load_i32(iovs + i * 8 + 4)
+          let rem = initrd_bin.length() - initrd_pos.val
+          let n = if len < rem { len } else { rem }
+          if n > 0 {
+            rt.mem.write_slice(ptr, initrd_bin, initrd_pos.val, n)
+            initrd_pos.val = initrd_pos.val + n
+            total += n
+          }
+        }
+        rt.mem.store_i32(nread_ptr, total)
+        0
+      } else {
+        rt.mem.store_i32(nread_ptr, 0)
+        6 // EAGAIN
+      }
+    },
+    wasi_snapshot_preview1_poll_oneoff: fn(rt, _in, _out, _nsub, nevents) {
+      rt.mem.store_i32(nevents, 0)
+      0
+    },
+    wasi_snapshot_preview1_sched_yield: fn(_rt) { 0 },
+    wasi_snapshot_preview1_args_sizes_get: fn(rt, argc_ptr, size_ptr) {
+      rt.mem.store_i32(argc_ptr, 2)
+      rt.mem.store_i32(size_ptr, arg0.length() + 1 + arg1.length() + 1)
+      0
+    },
+    wasi_snapshot_preview1_args_get: fn(rt, argv_ptr, buf_ptr) {
+      let p0 = buf_ptr
+      let p1 = buf_ptr + arg0.length() + 1
+      rt.mem.store_i32(argv_ptr, p0)
+      rt.mem.store_i32(argv_ptr + 4, p1)
+      write_cstr(rt.mem, p0, arg0)
+      write_cstr(rt.mem, p1, arg1)
+      0
+    },
+    wasi_snapshot_preview1_fd_prestat_get: fn(rt, fd, buf) {
+      if fd == 3 {
+        rt.mem.store_i32(buf, 0) // preopentype dir
+        rt.mem.store_i32(buf + 4, 1) // "/"
+        0
+      } else {
+        8 // EBADF
+      }
+    },
+    wasi_snapshot_preview1_path_open: fn(
+      rt,
+      dirfd,
+      _dirflags,
+      path_ptr,
+      path_len,
+      _oflags,
+      _fs_rights_base,
+      _fs_rights_inh,
+      _fdflags,
+      opened_fd_ptr,
+    ) {
+      if dirfd == 3 && path_len == 6 {
+        // check "initrd"
+        if rt.mem.data[path_ptr] == b'i' && rt.mem.data[path_ptr + 5] == b'd' {
+          initrd_open.val = true
+          initrd_pos.val = 0
+          rt.mem.store_i32(opened_fd_ptr, 4)
+          return 0
+        }
+      }
+      44 // ENOENT
+    },
+    wasi_snapshot_preview1_fd_close: fn(_rt, fd) {
+      if fd == 4 {
+        initrd_open.val = false
+      }
+      0
+    },
+    wasi_snapshot_preview1_fd_filestat_get: fn(rt, fd, buf) {
+      if fd == 4 && initrd_open.val {
+        rt.mem.fill(buf, 0, 64)
+        rt.mem.store_8(buf + 16, 4) // regular file
+        rt.mem.store_i64(buf + 32, initrd_bin.length().to_int64())
+        0
+      } else {
+        8
+      }
+    },
+    // Optional unkernel host drivers (stubbed to disabled / 0)
+    unkernel_wasm_driver_fb_init: fn(_rt) { 0L },
+    unkernel_wasm_driver_fb_mode: fn(_rt) { 0 },
+    unkernel_wasm_driver_fb_attach: fn(_rt, _a, _b, _c, _d, _e) { -1 },
+    unkernel_wasm_driver_virtio_init: fn(_rt, _a) { -1 },
+    unkernel_wasm_driver_virtio_features: fn(_rt, _a) { 0L },
+    unkernel_wasm_driver_virtio_set_features: fn(_rt, _a, _b) { 0 },
+    unkernel_wasm_driver_virtio_config: fn(_rt, _a, _b, _c, _d, _e) { () },
+    unkernel_wasm_driver_virtio_status: fn(_rt, _a, _b) { () },
+    unkernel_wasm_driver_virtio_queue_max: fn(_rt, _a, _b) { 0 },
+    unkernel_wasm_driver_virtio_queue_set: fn(_rt, _a, _b, _c, _d, _e, _f) { 0 },
+    unkernel_wasm_driver_virtio_interrupt: fn(_rt, _a) { 0 },
+    unkernel_wasm_driver_virtio_notify: fn(_rt, _a, _b) { () },
+    unkernel_wasm_driver_console_size: fn(_rt) { (24 << 16) | 80 },
+    unkernel_wasm_driver_serial_init: fn(_rt) { 0 },
+    unkernel_wasm_driver_serial_set_signals: fn(_rt, _a, _b) { () },
+    unkernel_wasm_driver_serial_status: fn(_rt, _a) { 0 },
+    unkernel_wasm_driver_serial_read: fn(_rt, _a, _b, _c) { 0 },
+    unkernel_wasm_driver_serial_write: fn(_rt, _a, _b, _c) { 0 },
+    unkernel_wasm_driver_serial_open: fn(_rt, _a) { -1 },
+    unkernel_wasm_driver_serial_close: fn(_rt, _a) { () },
+    unkernel_wasm_driver_serial_config: fn(_rt, _a, _b, _c) { () },
+    unkernel_wasm_driver_block_info: fn(_rt, _a, _b) { -1 },
+    unkernel_wasm_driver_block_reap: fn(_rt) { 0L },
+    unkernel_wasm_driver_block_submit: fn(_rt, _a) { -1 },
+    unkernel_wasm_driver_shm_init: fn(_rt, _a) { -1 },
+    unkernel_wasm_driver_shm_request: fn(_rt, _a, _b) { -1 },
+    unkernel_wasm_driver_shm_reply: fn(_rt, _a, _b) { () },
+    unkernel_wasm_driver_shm_detach: fn(_rt, _a) { () },
+    unkernel_wasm_driver_shm_attach: fn(_rt, _a, _b, _c, _d, _e, _f) { () },
+    unkernel_wasm_driver_net_init: fn(_rt, _a) { 0L },
+    unkernel_wasm_driver_net_rx_len: fn(_rt) { 0L },
+    unkernel_wasm_driver_net_recv: fn(_rt, _a, _b) { 0L },
+    unkernel_wasm_driver_net_send: fn(_rt, _a, _b) { 0L },
+    unkernel_wasm_driver_usb_init: fn(_rt) { 0 },
+    unkernel_wasm_driver_usb_port: fn(_rt, _a) { 0 },
+    unkernel_wasm_driver_usb_cancel: fn(_rt, _a) { () },
+    unkernel_wasm_driver_usb_port_op: fn(_rt, _a, _b) { 0 },
+    unkernel_wasm_driver_usb_reap: fn(_rt, _a, _b) { 0 },
+    unkernel_wasm_driver_usb_changed: fn(_rt) { 0 },
+    unkernel_wasm_driver_usb_submit: fn(_rt, _a) { -1 },
+    unkernel_wasm_driver_input_init: fn(_rt) { 0L },
+    unkernel_wasm_driver_input_read: fn(_rt, _a, _b) { 0L },
+    unkernel_wasm_driver_input_state: fn(_rt, _a) { () },
+    unkernel_wasm_driver_camera_init: fn(_rt) { 0L },
+    unkernel_wasm_driver_camera_frame: fn(_rt, _a, _b, _c, _d) { 0L },
+    unkernel_wasm_driver_camera_stream: fn(_rt, _a, _b, _c, _d, _e, _f, _g) { () },
+    unkernel_wasm_driver_bt_init: fn(_rt) { 0 },
+    unkernel_wasm_driver_bt_status: fn(_rt) { 0 },
+    unkernel_wasm_driver_bt_info: fn(_rt, _a) { 0 },
+    unkernel_wasm_driver_bt_rx_len: fn(_rt, _a) { 0 },
+    unkernel_wasm_driver_bt_recv: fn(_rt, _a, _b, _c) { 0 },
+    unkernel_wasm_driver_bt_open: fn(_rt, _a) { -1 },
+    unkernel_wasm_driver_bt_close: fn(_rt, _a) { () },
+    unkernel_wasm_driver_bt_send: fn(_rt, _a, _b, _c) { 0 },
+    unkernel_wasm_driver_sound_init: fn(_rt) { 0L },
+    unkernel_wasm_driver_sound_capture_event: fn(_rt, _a, _b, _c, _d) { () },
+    unkernel_wasm_driver_sound_event: fn(_rt, _a, _b, _c, _d) { () },
+    unkernel_wasm_driver_sound_read: fn(_rt, _a, _b) { 0L },
+    unkernel_wasm_driver_sound_write: fn(_rt, _a, _b) { 0L },
+    unkernel_wasm_driver_vsock_init: fn(_rt, _a, _b) { 0 },
+    unkernel_wasm_driver_vsock_send: fn(_rt, _a, _b, _c) { -1 },
+    unkernel_wasm_driver_vsock_rx_len: fn(_rt) { 0 },
+    unkernel_wasm_driver_vsock_recv: fn(_rt, _a, _b) { 0 },
+    unkernel_wasm_driver_vsock_keep: fn(_rt, _a, _b) { 0 },
+    unkernel_kw_host_jit_caps: fn(_rt) { 0 }, // disable JIT -> kwemu interpreter
+    unkernel_kw_host_jit_free: fn(_rt, _a) { () },
+    unkernel_kw_host_jit_compile: fn(_rt, _a, _b, _c, _d) { -1 },
+  }
+
+  println("[moon-linux] Instantiating Pure MoonBit Linux kernel module...")
+  let m = @boot.Module::new(host~, data_bin~)
+  let abi = m.kw_abi_version()
+  println("[moon-linux] kw_abi_version() = \{abi}")
+  println("[moon-linux] Calling _start()...")
+  m._start()
+}
