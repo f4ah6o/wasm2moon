@@ -1,4 +1,5 @@
 ///|
+#derive(Eq, Show, Hash)
 pub(all) enum ValType {
   I32
   I64
@@ -7,105 +8,120 @@ pub(all) enum ValType {
   V128
   FuncRef
   ExternRef
-} derive(Eq, Show, Hash)
+}
 
 ///|
+#derive(Eq, Show)
 pub(all) struct FuncType {
   params : Array[ValType]
   results : Array[ValType]
-} derive(Eq, Show)
+}
 
 ///|
+#derive(Eq, Show)
 pub(all) enum BlockType {
   Empty
   Val(ValType)
-  TypeIdx(Int)
-} derive(Eq, Show)
+  TypeIdx(Int32)
+}
 
 ///|
+#derive(Eq, Show)
 pub(all) struct Limits {
-  min : Int
-  max : Int?
+  min : Int32
+  max : Int32?
   is_memory64 : Bool
   shared : Bool
-} derive(Eq, Show)
+}
 
 ///|
+#derive(Eq, Show)
 pub(all) enum ImportDesc {
-  Func(Int) // type index
+  Func(Int32) // type index
   Table(ValType, Limits)
   Memory(Limits)
   Global(ValType, Bool) // valtype, mutable
-} derive(Eq, Show)
+}
 
 ///|
+#derive(Eq, Show)
 pub(all) struct Import {
   module_name : String
   name : String
   desc : ImportDesc
-} derive(Eq, Show)
+}
 
 ///|
+#derive(Eq, Show)
 pub(all) enum ExportKind {
   Func
   Table
   Memory
   Global
-} derive(Eq, Show)
+}
 
 ///|
+#derive(Eq, Show)
 pub(all) struct Export {
   name : String
   kind : ExportKind
-  index : Int
-} derive(Eq, Show)
+  index : Int32
+}
 
 ///|
+#derive(Show)
 pub(all) struct GlobalDef {
   val_type : ValType
   is_mut : Bool
   init : Array[Instr]
-} derive(Show)
+}
 
 ///|
+#derive(Show)
 pub(all) struct TableDef {
   elem_type : ValType
   limits : Limits
-} derive(Show)
+}
 
 ///|
+#derive(Show)
 pub(all) enum ElemMode {
   Passive
-  Active(Int, Array[Instr]) // table_idx, offset_expr
+  Active(Int32, Array[Instr]) // table_idx, offset_expr
   Declarative
-} derive(Show)
+}
 
 ///|
+#derive(Show)
 pub(all) struct ElemSeg {
   mode : ElemMode
   elem_type : ValType
-  func_indices : Array[Int] // -1 for ref.null
-} derive(Show)
+  func_indices : Array[Int32] // -1 for ref.null
+}
 
 ///|
+#derive(Show)
 pub(all) enum DataMode {
   Passive
-  Active(Int, Array[Instr]) // mem_idx, offset_expr
-} derive(Show)
+  Active(Int32, Array[Instr]) // mem_idx, offset_expr
+}
 
 ///|
+#derive(Show)
 pub(all) struct DataSeg {
   mode : DataMode
   data : Bytes
-} derive(Show)
+}
 
 ///|
+#derive(Eq, Show)
 pub(all) struct MemArg {
-  align : Int
-  offset : Int
-} derive(Eq, Show)
+  align : Int32
+  offset : Int32
+}
 
 ///|
+#derive(Show)
 pub(all) enum Instr {
   // Control
   Unreachable
@@ -113,38 +129,38 @@ pub(all) enum Instr {
   Block(BlockType, Array[Instr])
   Loop(BlockType, Array[Instr])
   If(BlockType, Array[Instr], Array[Instr])
-  Br(Int)
-  BrIf(Int)
-  BrTable(Array[Int], Int)
+  Br(Int32)
+  BrIf(Int32)
+  BrTable(Array[Int32], Int32)
   Return
-  Call(Int)
-  CallIndirect(Int, Int) // type_idx, table_idx
+  Call(Int32)
+  CallIndirect(Int32, Int32) // type_idx, table_idx
 
   // Reference
   RefNull(ValType)
   RefIsNull
-  RefFunc(Int)
+  RefFunc(Int32)
 
   // Parametric
   Drop
   Select(Array[ValType]?)
 
   // Variable
-  LocalGet(Int)
-  LocalSet(Int)
-  LocalTee(Int)
-  GlobalGet(Int)
-  GlobalSet(Int)
+  LocalGet(Int32)
+  LocalSet(Int32)
+  LocalTee(Int32)
+  GlobalGet(Int32)
+  GlobalSet(Int32)
 
   // Table
-  TableGet(Int)
-  TableSet(Int)
-  TableInit(Int, Int) // elem_idx, table_idx
-  ElemDrop(Int)
-  TableCopy(Int, Int) // dst, src
-  TableGrow(Int)
-  TableSize(Int)
-  TableFill(Int)
+  TableGet(Int32)
+  TableSet(Int32)
+  TableInit(Int32, Int32) // elem_idx, table_idx
+  ElemDrop(Int32)
+  TableCopy(Int32, Int32) // dst, src
+  TableGrow(Int32)
+  TableSize(Int32)
+  TableFill(Int32)
 
   // Memory
   I32Load(MemArg)
@@ -170,15 +186,15 @@ pub(all) enum Instr {
   I64Store8(MemArg)
   I64Store16(MemArg)
   I64Store32(MemArg)
-  MemorySize(Int)
-  MemoryGrow(Int)
-  MemoryInit(Int, Int) // data_idx, mem_idx
-  DataDrop(Int)
-  MemoryCopy(Int, Int) // dst, src
-  MemoryFill(Int)
+  MemorySize(Int32)
+  MemoryGrow(Int32)
+  MemoryInit(Int32, Int32) // data_idx, mem_idx
+  DataDrop(Int32)
+  MemoryCopy(Int32, Int32) // dst, src
+  MemoryFill(Int32)
 
   // Constants
-  I32Const(Int)
+  I32Const(Int32)
   I64Const(Int64)
   F32Const(Float)
   F64Const(Double)
@@ -340,13 +356,14 @@ pub(all) enum Instr {
   I64TruncSatF32U
   I64TruncSatF64S
   I64TruncSatF64U
-} derive(Show)
+}
 
 ///|
+#derive(Show)
 pub(all) struct FuncBody {
   locals : Array[ValType] // non-parameter locals, flattened
   body : Array[Instr]
-} derive(Show)
+}
 
 ///|
 pub(all) struct CustomSection {
@@ -358,25 +375,27 @@ pub(all) struct CustomSection {
 pub(all) struct WasmModule {
   types : Array[FuncType]
   imports : Array[Import]
-  func_type_indices : Array[Int] // for defined functions only
+  func_type_indices : Array[Int32] // for defined functions only
   tables : Array[TableDef]
   memories : Array[Limits]
   globals : Array[GlobalDef]
   exports : Array[Export]
-  start : Int?
+  start : Int32?
   elems : Array[ElemSeg]
   codes : Array[FuncBody]
   datas : Array[DataSeg]
   customs : Array[CustomSection]
-  func_names : Map[Int, String]
+  func_names : Map[Int32, String]
 }
 
 ///|
+#derive(Show)
 pub(all) suberror DecodeError {
   DecodeError(String)
-} derive(Show)
+}
 
 ///|
+#derive(Show)
 pub(all) suberror TranspileError {
   TranspileError(String)
-} derive(Show)
+}

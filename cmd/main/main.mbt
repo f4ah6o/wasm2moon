@@ -4,7 +4,7 @@ extern "C" fn w2m_read_file(path : Bytes) -> Bytes = "w2m_read_file"
 
 ///|
 #borrow(path, data)
-extern "C" fn w2m_write_file(path : Bytes, data : Bytes) -> Int = "w2m_write_file"
+extern "C" fn w2m_write_file(path : Bytes, data : Bytes) -> Int32 = "w2m_write_file"
 
 ///|
 fn str_to_utf8(s : String) -> Bytes {
@@ -31,7 +31,7 @@ fn str_to_utf8(s : String) -> Bytes {
 }
 
 ///|
-fn parse_int_or(s : String, fallback : Int) -> Int {
+fn parse_int_or(s : String, fallback : Int32) -> Int32 {
   let mut acc = 0
   let mut ok = false
   for ch in s {
@@ -42,16 +42,18 @@ fn parse_int_or(s : String, fallback : Int) -> Int {
       return fallback
     }
   }
-  if ok { acc } else { fallback }
+  if ok {
+    acc
+  } else {
+    fallback
+  }
 }
 
 ///|
 fn main {
   let args = @env.args()
   if args.length() < 3 {
-    println(
-      "Usage: wasm2moon <input.wasm> <out_dir> [mod_name] [chunk_size]",
-    )
+    println("Usage: wasm2moon <input.wasm> <out_dir> [mod_name] [chunk_size]")
     return
   }
   let in_path = args[1]

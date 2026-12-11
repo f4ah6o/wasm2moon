@@ -1,17 +1,17 @@
 ///|
 priv struct Reader {
   data : Bytes
-  mut pos : Int
-  len : Int
+  mut pos : Int32
+  len : Int32
 }
 
 ///|
 fn Reader::new(data : Bytes) -> Reader {
-  { data, pos: 0, len: data.length() }
+  { data, pos: 0, len: data.length(), }
 }
 
 ///|
-fn Reader::read_byte(self : Reader) -> Int raise DecodeError {
+fn Reader::read_byte(self : Reader) -> Int32 raise DecodeError {
   if self.pos >= self.len {
     raise DecodeError("unexpected EOF at \{self.pos}")
   }
@@ -21,7 +21,7 @@ fn Reader::read_byte(self : Reader) -> Int raise DecodeError {
 }
 
 ///|
-fn Reader::read_bytes(self : Reader, n : Int) -> Bytes raise DecodeError {
+fn Reader::read_bytes(self : Reader, n : Int32) -> Bytes raise DecodeError {
   if n < 0 || self.pos + n > self.len {
     raise DecodeError("unexpected EOF reading \{n} bytes at \{self.pos}")
   }
@@ -34,7 +34,7 @@ fn Reader::read_bytes(self : Reader, n : Int) -> Bytes raise DecodeError {
 }
 
 ///|
-fn Reader::read_u32(self : Reader) -> Int raise DecodeError {
+fn Reader::read_u32(self : Reader) -> Int32 raise DecodeError {
   let mut result = 0
   let mut shift = 0
   while true {
@@ -52,7 +52,7 @@ fn Reader::read_u32(self : Reader) -> Int raise DecodeError {
 }
 
 ///|
-fn Reader::read_i32(self : Reader) -> Int raise DecodeError {
+fn Reader::read_i32(self : Reader) -> Int32 raise DecodeError {
   let mut result = 0
   let mut shift = 0
   while true {
@@ -166,7 +166,7 @@ fn Reader::read_string(self : Reader) -> String raise DecodeError {
 }
 
 ///|
-fn decode_valtype(b : Int) -> ValType raise DecodeError {
+fn decode_valtype(b : Int32) -> ValType raise DecodeError {
   match b {
     0x7F => I32
     0x7E => I64
@@ -216,14 +216,14 @@ fn Reader::read_limits(self : Reader) -> Limits raise DecodeError {
   let is_memory64 = (flags & 4) != 0
   let min = self.read_u32()
   let max = if has_max { Some(self.read_u32()) } else { None }
-  { min, max, is_memory64, shared }
+  { min, max, is_memory64, shared, }
 }
 
 ///|
 fn Reader::read_memarg(self : Reader) -> MemArg raise DecodeError {
   let align = self.read_u32()
   let offset = self.read_u32()
-  { align, offset }
+  { align, offset, }
 }
 
 ///|
@@ -280,7 +280,7 @@ fn Reader::read_instrs(
       0x0D => BrIf(self.read_u32())
       0x0E => {
         let cnt = self.read_u32()
-        let targets : Array[Int] = Array(capacity=cnt)
+        let targets : Array[Int32] = Array(capacity=cnt)
         for _i = 0; _i < cnt; _i = _i + 1 {
           targets.push(self.read_u32())
         }
@@ -508,7 +508,10 @@ fn Reader::read_instrs(
           15 => TableGrow(self.read_u32())
           16 => TableSize(self.read_u32())
           17 => TableFill(self.read_u32())
-          _ => raise DecodeError("unsupported 0xFC sub-opcode \{sub} at \{self.pos}")
+          _ =>
+            raise DecodeError(
+              "unsupported 0xFC sub-opcode \{sub} at \{self.pos}",
+            )
         }
       }
       _ => raise DecodeError("unsupported opcode 0x\{op} at \{self.pos}")
@@ -519,7 +522,7 @@ fn Reader::read_instrs(
 }
 
 ///|
-fn parse_name_section(data : Bytes, func_names : Map[Int, String]) -> Unit {
+fn parse_name_section(data : Bytes, func_names : Map[Int32, String]) -> Unit {
   let r = Reader::new(data)
   while r.pos < r.len {
     try {
@@ -558,17 +561,17 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
   r.pos = 8
   let types : Array[FuncType] = []
   let imports : Array[Import] = []
-  let func_type_indices : Array[Int] = []
+  let func_type_indices : Array[Int32] = []
   let tables : Array[TableDef] = []
   let memories : Array[Limits] = []
   let globals : Array[GlobalDef] = []
   let exports : Array[Export] = []
-  let mut start : Int? = None
+  let mut start : Int32? = None
   let elems : Array[ElemSeg] = []
   let codes : Array[FuncBody] = []
   let datas : Array[DataSeg] = []
   let customs : Array[CustomSection] = []
-  let func_names : Map[Int, String] = Map([])
+  let func_names : Map[Int32, String] = Map([])
 
   while r.pos < r.len {
     let sec_id = r.read_byte()
@@ -581,7 +584,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
         if cname == "name" {
           parse_name_section(payload, func_names)
         } else {
-          customs.push({ name: cname, data: payload })
+          customs.push({ name: cname, data: payload, })
         }
       }
       1 => {
@@ -601,7 +604,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
           for _j = 0; _j < nr; _j = _j + 1 {
             results.push(r.read_valtype())
           }
-          types.push({ params, results })
+          types.push({ params, results, })
         }
       }
       2 => {
@@ -625,7 +628,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
             }
             _ => raise DecodeError("unknown import kind \{kind}")
           }
-          imports.push({ module_name, name, desc })
+          imports.push({ module_name, name, desc, })
         }
       }
       3 => {
@@ -639,7 +642,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
         for _i = 0; _i < cnt; _i = _i + 1 {
           let elem_type = r.read_valtype()
           let limits = r.read_limits()
-          tables.push({ elem_type, limits })
+          tables.push({ elem_type, limits, })
         }
       }
       5 => {
@@ -654,7 +657,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
           let val_type = r.read_valtype()
           let is_mut = r.read_byte() != 0
           let init = r.read_expr()
-          globals.push({ val_type, is_mut, init })
+          globals.push({ val_type, is_mut, init, })
         }
       }
       7 => {
@@ -670,7 +673,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
             _ => raise DecodeError("unknown export kind \{k}")
           }
           let index = r.read_u32()
-          exports.push({ name, kind, index })
+          exports.push({ name, kind, index, })
         }
       }
       8 => start = Some(r.read_u32())
@@ -678,12 +681,15 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
         let cnt = r.read_u32()
         for _i = 0; _i < cnt; _i = _i + 1 {
           let flags = r.read_u32()
-          let (mode, elem_type, func_indices) : (ElemMode, ValType, Array[Int]) = match
-            flags {
+          let (mode, elem_type, func_indices) : (
+            ElemMode,
+            ValType,
+            Array[Int32],
+          ) = match flags {
             0 => {
               let offset = r.read_expr()
               let n = r.read_u32()
-              let idxs : Array[Int] = Array(capacity=n)
+              let idxs : Array[Int32] = Array(capacity=n)
               for _j = 0; _j < n; _j = _j + 1 {
                 idxs.push(r.read_u32())
               }
@@ -692,7 +698,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
             1 => {
               let _ek = r.read_byte()
               let n = r.read_u32()
-              let idxs : Array[Int] = Array(capacity=n)
+              let idxs : Array[Int32] = Array(capacity=n)
               for _j = 0; _j < n; _j = _j + 1 {
                 idxs.push(r.read_u32())
               }
@@ -703,7 +709,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
               let offset = r.read_expr()
               let _ek = r.read_byte()
               let n = r.read_u32()
-              let idxs : Array[Int] = Array(capacity=n)
+              let idxs : Array[Int32] = Array(capacity=n)
               for _j = 0; _j < n; _j = _j + 1 {
                 idxs.push(r.read_u32())
               }
@@ -712,7 +718,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
             3 => {
               let _ek = r.read_byte()
               let n = r.read_u32()
-              let idxs : Array[Int] = Array(capacity=n)
+              let idxs : Array[Int32] = Array(capacity=n)
               for _j = 0; _j < n; _j = _j + 1 {
                 idxs.push(r.read_u32())
               }
@@ -731,7 +737,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
               }
               let et = if flags == 4 { FuncRef } else { r.read_valtype() }
               let n = r.read_u32()
-              let idxs : Array[Int] = Array(capacity=n)
+              let idxs : Array[Int32] = Array(capacity=n)
               for _j = 0; _j < n; _j = _j + 1 {
                 let expr = r.read_expr()
                 let fidx = match expr {
@@ -744,7 +750,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
             }
             _ => raise DecodeError("unknown elem segment flags \{flags}")
           }
-          elems.push({ mode, elem_type, func_indices })
+          elems.push({ mode, elem_type, func_indices, })
         }
       }
       10 => {
@@ -767,7 +773,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
               "function body size mismatch: pos=\{r.pos}, end=\{body_end}",
             )
           }
-          codes.push({ locals, body })
+          codes.push({ locals, body, })
         }
       }
       11 => {
@@ -785,7 +791,7 @@ pub fn decode(bytes : Bytes) -> WasmModule raise DecodeError {
           }
           let dlen = r.read_u32()
           let seg = r.read_bytes(dlen)
-          datas.push({ mode, data: seg })
+          datas.push({ mode, data: seg, })
         }
       }
       12 => {

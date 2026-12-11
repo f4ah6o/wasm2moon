@@ -1,8 +1,5 @@
 ///|
-fn collect_instr_refs(
-  instrs : Array[Instr],
-  out : Array[Int],
-) -> Unit {
+fn collect_instr_refs(instrs : Array[Instr], out : Array[Int32]) -> Unit {
   for instr in instrs {
     match instr {
       Call(fidx) | RefFunc(fidx) => out.push(fidx)
@@ -21,13 +18,13 @@ fn collect_instr_refs(
 /// start function, element segments (indirect call tables), and global inits.
 fn compute_reachable_funcs(
   m : WasmModule,
-  num_imported_funcs : Int,
+  num_imported_funcs : Int32,
 ) -> FixedArray[Bool] {
   let total = num_imported_funcs + m.codes.length()
   let visited = FixedArray::make(total, false)
-  let queue : Array[Int] = []
+  let queue : Array[Int32] = []
 
-  fn mark(fidx : Int) -> Unit {
+  fn mark(fidx : Int32) -> Unit {
     if fidx >= 0 && fidx < total && !visited[fidx] {
       visited[fidx] = true
       queue.push(fidx)
@@ -51,7 +48,7 @@ fn compute_reachable_funcs(
       }
     }
   }
-  let init_refs : Array[Int] = []
+  let init_refs : Array[Int32] = []
   for g in m.globals {
     collect_instr_refs(g.init, init_refs)
   }
@@ -60,7 +57,7 @@ fn compute_reachable_funcs(
   }
 
   let mut head = 0
-  let refs : Array[Int] = []
+  let refs : Array[Int32] = []
   while head < queue.length() {
     let fidx = queue[head]
     head += 1

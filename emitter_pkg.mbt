@@ -1,5 +1,5 @@
 ///|
-fn eval_const_i32(expr : Array[Instr]) -> Int {
+fn eval_const_i32(expr : Array[Instr]) -> Int32 {
   match expr {
     [I32Const(v)] => v
     _ => 0
@@ -21,7 +21,7 @@ fn eval_const_expr_mbt(expr : Array[Instr], vt : ValType) -> String {
 }
 
 ///|
-fn chunk_pkg_name(chunk_id : Int) -> String {
+fn chunk_pkg_name(chunk_id : Int32) -> String {
   let s = chunk_id.to_string()
   if chunk_id < 10 {
     "chunk_00" + s
@@ -122,8 +122,12 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
     sb.write_string("    FixedArray::make(\{tmin}, -1),\n")
   }
   sb.write_string("  ]\n")
-  sb.write_string("  let data_segs : FixedArray[Bytes] = FixedArray::make(\{m.datas.length()}, b\"\")\n")
-  sb.write_string("  let elem_segs : FixedArray[FixedArray[Int]] = FixedArray::make(\{m.elems.length()}, [])\n")
+  sb.write_string(
+    "  let data_segs : FixedArray[Bytes] = FixedArray::make(\{m.datas.length()}, b\"\")\n",
+  )
+  sb.write_string(
+    "  let elem_segs : FixedArray[FixedArray[Int]] = FixedArray::make(\{m.elems.length()}, [])\n",
+  )
   sb.write_string("  {\n")
   sb.write_string("    mem: Memory::new(\{min_pages}, \{max_pages}),\n")
   sb.write_string("    host,\n")
@@ -148,71 +152,73 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
 
   // Table & bulk memory/elem helpers
   sb.write_string(
-    #|///|
-    #|pub fn Runtime::table_get(self : Runtime, tidx : Int, idx : Int) -> Int {
-    #|  self.tables[tidx][idx]
-    #|}
-    #|
-    #|///|
-    #|pub fn Runtime::table_set(self : Runtime, tidx : Int, idx : Int, val : Int) -> Unit {
-    #|  self.tables[tidx][idx] = val
-    #|}
-    #|
-    #|///|
-    #|pub fn Runtime::table_size(self : Runtime, tidx : Int) -> Int {
-    #|  self.tables[tidx].length()
-    #|}
-    #|
-    #|///|
-    #|pub fn Runtime::table_grow(self : Runtime, tidx : Int, init_v : Int, delta : Int) -> Int {
-    #|  let old = self.tables[tidx]
-    #|  let old_len = old.length()
-    #|  if delta < 0 { return -1 }
-    #|  let next = FixedArray::make(old_len + delta, init_v)
-    #|  for i = 0; i < old_len; i = i + 1 { next[i] = old[i] }
-    #|  self.tables[tidx] = next
-    #|  old_len
-    #|}
-    #|
-    #|///|
-    #|pub fn Runtime::table_fill(self : Runtime, tidx : Int, dst : Int, val : Int, n : Int) -> Unit {
-    #|  let tbl = self.tables[tidx]
-    #|  for i = 0; i < n; i = i + 1 { tbl[dst + i] = val }
-    #|}
-    #|
-    #|///|
-    #|pub fn Runtime::table_copy(self : Runtime, dst_t : Int, src_t : Int, dst : Int, src : Int, n : Int) -> Unit {
-    #|  let dt = self.tables[dst_t]
-    #|  let st = self.tables[src_t]
-    #|  if dst <= src {
-    #|    for i = 0; i < n; i = i + 1 { dt[dst + i] = st[src + i] }
-    #|  } else {
-    #|    for i = n - 1; i >= 0; i = i - 1 { dt[dst + i] = st[src + i] }
-    #|  }
-    #|}
-    #|
-    #|///|
-    #|pub fn Runtime::table_init(self : Runtime, eidx : Int, tidx : Int, dst : Int, src : Int, n : Int) -> Unit {
-    #|  let seg = self.elem_segs[eidx]
-    #|  let tbl = self.tables[tidx]
-    #|  for i = 0; i < n; i = i + 1 { tbl[dst + i] = seg[src + i] }
-    #|}
-    #|
-    #|///|
-    #|pub fn Runtime::elem_drop(self : Runtime, eidx : Int) -> Unit {
-    #|  self.elem_segs[eidx] = []
-    #|}
-    #|
-    #|///|
-    #|pub fn Runtime::memory_init(self : Runtime, didx : Int, dst : Int, src : Int, n : Int) -> Unit {
-    #|  self.mem.write_slice(dst, self.data_segs[didx], src, n)
-    #|}
-    #|
-    #|///|
-    #|pub fn Runtime::data_drop(self : Runtime, didx : Int) -> Unit {
-    #|  self.data_segs[didx] = b""
-    #|}
-    #|
+    (
+      #|///|
+      #|pub fn Runtime::table_get(self : Runtime, tidx : Int, idx : Int) -> Int {
+      #|  self.tables[tidx][idx]
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::table_set(self : Runtime, tidx : Int, idx : Int, val : Int) -> Unit {
+      #|  self.tables[tidx][idx] = val
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::table_size(self : Runtime, tidx : Int) -> Int {
+      #|  self.tables[tidx].length()
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::table_grow(self : Runtime, tidx : Int, init_v : Int, delta : Int) -> Int {
+      #|  let old = self.tables[tidx]
+      #|  let old_len = old.length()
+      #|  if delta < 0 { return -1 }
+      #|  let next = FixedArray::make(old_len + delta, init_v)
+      #|  for i = 0; i < old_len; i = i + 1 { next[i] = old[i] }
+      #|  self.tables[tidx] = next
+      #|  old_len
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::table_fill(self : Runtime, tidx : Int, dst : Int, val : Int, n : Int) -> Unit {
+      #|  let tbl = self.tables[tidx]
+      #|  for i = 0; i < n; i = i + 1 { tbl[dst + i] = val }
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::table_copy(self : Runtime, dst_t : Int, src_t : Int, dst : Int, src : Int, n : Int) -> Unit {
+      #|  let dt = self.tables[dst_t]
+      #|  let st = self.tables[src_t]
+      #|  if dst <= src {
+      #|    for i = 0; i < n; i = i + 1 { dt[dst + i] = st[src + i] }
+      #|  } else {
+      #|    for i = n - 1; i >= 0; i = i - 1 { dt[dst + i] = st[src + i] }
+      #|  }
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::table_init(self : Runtime, eidx : Int, tidx : Int, dst : Int, src : Int, n : Int) -> Unit {
+      #|  let seg = self.elem_segs[eidx]
+      #|  let tbl = self.tables[tidx]
+      #|  for i = 0; i < n; i = i + 1 { tbl[dst + i] = seg[src + i] }
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::elem_drop(self : Runtime, eidx : Int) -> Unit {
+      #|  self.elem_segs[eidx] = []
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::memory_init(self : Runtime, didx : Int, dst : Int, src : Int, n : Int) -> Unit {
+      #|  self.mem.write_slice(dst, self.data_segs[didx], src, n)
+      #|}
+      #|
+      #|///|
+      #|pub fn Runtime::data_drop(self : Runtime, didx : Int) -> Unit {
+      #|  self.data_segs[didx] = b""
+      #|}
+      #|
+    ),
   )
 
   sb.to_string()
@@ -234,7 +240,7 @@ fn emit_boot_files(
   pkg_sb.write_string("}\n")
 
   // Pack external data.bin if needed
-  let data_offsets : Array[(Int, Int)] = Array(capacity=m.datas.length())
+  let data_offsets : Array[(Int32, Int32)] = Array(capacity=m.datas.length())
   let data_bin : Bytes? = if plan.use_external_data {
     let all = FixedArray::make(plan.total_data_bytes, b'\x00')
     let mut off = 0
@@ -256,7 +262,9 @@ fn emit_boot_files(
   let reg_batch = 500
   let num_batches = (plan.funcs.length() + reg_batch - 1) / reg_batch
   for b = 0; b < num_batches; b = b + 1 {
-    reg.write_string("///|\nfn register_funcs_\{b}(rt : @rt.Runtime) -> Unit {\n")
+    reg.write_string(
+      "///|\nfn register_funcs_\{b}(rt : @rt.Runtime) -> Unit {\n",
+    )
     let start_f = b * reg_batch
     let end_f = if start_f + reg_batch < plan.funcs.length() {
       start_f + reg_batch
@@ -286,7 +294,9 @@ fn emit_boot_files(
     reg.write_string("}\n\n")
   }
 
-  reg.write_string("///|\nfn register_all(rt : @rt.Runtime, data_bin : Bytes) -> Unit {\n")
+  reg.write_string(
+    "///|\nfn register_all(rt : @rt.Runtime, data_bin : Bytes) -> Unit {\n",
+  )
   reg.write_string("  ignore(data_bin)\n")
   for b = 0; b < num_batches; b = b + 1 {
     reg.write_string("  register_funcs_\{b}(rt)\n")
@@ -340,8 +350,12 @@ fn emit_boot_files(
         }
         Passive => {
           reg.write_string("  {\n")
-          reg.write_string("    let buf = FixedArray::make(\{bin_len}, b'\\x00')\n")
-          reg.write_string("    for k = 0; k < \{bin_len}; k = k + 1 { buf[k] = data_bin[\{bin_off} + k] }\n")
+          reg.write_string(
+            "    let buf = FixedArray::make(\{bin_len}, b'\\x00')\n",
+          )
+          reg.write_string(
+            "    for k = 0; k < \{bin_len}; k = k + 1 { buf[k] = data_bin[\{bin_off} + k] }\n",
+          )
           reg.write_string("    rt.data_segs[\{i}] = Bytes::from_array(buf)\n")
           reg.write_string("  }\n")
         }
@@ -371,24 +385,26 @@ fn emit_boot_files(
   // boot/module.mbt
   let mod_sb = StringBuilder(capacity=2048)
   mod_sb.write_string(
-    #|///|
-    #|pub(all) struct Module {
-    #|  rt : @rt.Runtime
-    #|}
-    #|
-    #|///|
-    #|pub fn Module::new(
-    #|  host? : @rt.Host = @rt.Host::stub(),
-    #|  data_bin? : Bytes = b"",
-    #|) -> Module {
-    #|  let rt = @rt.Runtime::new(host)
-    #|  register_all(rt, data_bin)
-    #|  { rt, }
-    #|}
-    #|
+    (
+      #|///|
+      #|pub(all) struct Module {
+      #|  rt : @rt.Runtime
+      #|}
+      #|
+      #|///|
+      #|pub fn Module::new(
+      #|  host? : @rt.Host = @rt.Host::stub(),
+      #|  data_bin? : Bytes = b"",
+      #|) -> Module {
+      #|  let rt = @rt.Runtime::new(host)
+      #|  register_all(rt, data_bin)
+      #|  { rt, }
+      #|}
+      #|
+    ),
   )
 
-  let used_export_names : Map[String, Int] = Map([])
+  let used_export_names : Map[String, Int32] = Map([])
   used_export_names["new"] = 1
   for exp in m.exports {
     let base = sanitize_ident(exp.name)
@@ -411,7 +427,9 @@ fn emit_boot_files(
           mod_sb.write_string(", p_\{i} : \{valtype_to_mbt(ft.params[i])}")
         }
         mod_sb.write_string(") -> \{results_to_mbt(ft.results)} {\n")
-        mod_sb.write_string("  (self.rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(self.rt")
+        mod_sb.write_string(
+          "  (self.rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(self.rt",
+        )
         for i = 0; i < ft.params.length(); i = i + 1 {
           mod_sb.write_string(", p_\{i}")
         }
@@ -419,11 +437,15 @@ fn emit_boot_files(
       }
       Global => {
         let vt = plan.global_types[exp.index]
-        mod_sb.write_string("\n///|\npub fn Module::\{mname}(self : Module) -> \{valtype_to_mbt(vt)} {\n")
+        mod_sb.write_string(
+          "\n///|\npub fn Module::\{mname}(self : Module) -> \{valtype_to_mbt(vt)} {\n",
+        )
         mod_sb.write_string("  self.rt.g_\{exp.index}\n}\n")
       }
       Memory => {
-        mod_sb.write_string("\n///|\npub fn Module::\{mname}(self : Module) -> @rt.Memory {\n")
+        mod_sb.write_string(
+          "\n///|\npub fn Module::\{mname}(self : Module) -> @rt.Memory {\n",
+        )
         mod_sb.write_string("  self.rt.mem\n}\n")
       }
       Table => ()
@@ -442,22 +464,21 @@ pub fn transpile(
   let files : Array[GeneratedFile] = []
 
   // Root moon.mod
-  let moon_mod =
-    "name = \"\{cfg.mod_name}\"\nversion = \"0.1.0\"\npreferred_target = \"native\"\n"
-  files.push({ path: "moon.mod", content: moon_mod })
+  let moon_mod = "name = \"\{cfg.mod_name}\"\nversion = \"0.1.0\"\npreferred_target = \"native\"\n"
+  files.push({ path: "moon.mod", content: moon_mod, })
 
   // rt/ package
-  files.push({ path: "rt/moon.pkg", content: "\n" })
-  files.push({ path: "rt/memory.mbt", content: emit_rt_memory() })
-  files.push({ path: "rt/ops.mbt", content: emit_rt_ops() })
-  files.push({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan) })
+  files.push({ path: "rt/moon.pkg", content: "\n", })
+  files.push({ path: "rt/memory.mbt", content: emit_rt_memory(), })
+  files.push({ path: "rt/ops.mbt", content: emit_rt_ops(), })
+  files.push({ path: "rt/runtime.mbt", content: emit_rt_runtime(m, plan), })
 
   // chunk_NNN/ packages (only reachable functions!)
   let num_live = plan.reachable_def_indices.length()
   let chunk_pkg_content = "import {\n  \"\{cfg.mod_name}/rt\" @rt,\n}\n\nwarnings = \"-1-2-10-14-15-37\"\n"
   for c = 0; c < plan.num_chunks; c = c + 1 {
     let cname = chunk_pkg_name(c)
-    files.push({ path: "\{cname}/moon.pkg", content: chunk_pkg_content })
+    files.push({ path: "\{cname}/moon.pkg", content: chunk_pkg_content, })
     let start_i = c * plan.chunk_size
     let end_i = if start_i + plan.chunk_size < num_live {
       start_i + plan.chunk_size
@@ -469,14 +490,14 @@ pub fn transpile(
       let def_i = plan.reachable_def_indices[k]
       sb.write_string(emit_defined_function(m, plan, def_i))
     }
-    files.push({ path: "\{cname}/funcs.mbt", content: sb.to_string() })
+    files.push({ path: "\{cname}/funcs.mbt", content: sb.to_string(), })
   }
 
   // boot/ package
   let (boot_pkg, boot_reg, boot_mod, data_bin) = emit_boot_files(m, plan)
-  files.push({ path: "boot/moon.pkg", content: boot_pkg })
-  files.push({ path: "boot/register.mbt", content: boot_reg })
-  files.push({ path: "boot/module.mbt", content: boot_mod })
+  files.push({ path: "boot/moon.pkg", content: boot_pkg, })
+  files.push({ path: "boot/register.mbt", content: boot_reg, })
+  files.push({ path: "boot/module.mbt", content: boot_mod, })
 
   {
     files,

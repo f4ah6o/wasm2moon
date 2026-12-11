@@ -1,9 +1,9 @@
 ///|
 priv struct FuncPlan {
-  wasm_idx : Int
-  sig_id : Int
-  slot_in_sig : Int
-  chunk_id : Int // -1 for imported, -2 for dead/dropped
+  wasm_idx : Int32
+  sig_id : Int32
+  slot_in_sig : Int32
+  chunk_id : Int32 // -1 for imported, -2 for dead/dropped
   mbt_name : String
   import_field : String? // field name on Host struct if imported
 }
@@ -11,24 +11,24 @@ priv struct FuncPlan {
 ///|
 priv struct ModulePlan {
   mod_name : String
-  chunk_size : Int
-  num_chunks : Int
-  num_dropped_funcs : Int
-  reachable_def_indices : Array[Int]
+  chunk_size : Int32
+  num_chunks : Int32
+  num_dropped_funcs : Int32
+  reachable_def_indices : Array[Int32]
   canonical_sigs : Array[FuncType]
-  type_to_sig : Array[Int] // wasm type_idx -> canonical sig_id
-  sig_counts : Array[Int] // number of functions per canonical sig_id
+  type_to_sig : Array[Int32] // wasm type_idx -> canonical sig_id
+  sig_counts : Array[Int32] // number of functions per canonical sig_id
   funcs : Array[FuncPlan] // indexed by wasm func idx (imports first, then defined)
-  num_imported_funcs : Int
+  num_imported_funcs : Int32
   global_types : Array[ValType]
   global_muts : Array[Bool]
-  num_imported_globals : Int
-  mem_min : Int
-  mem_max : Int
+  num_imported_globals : Int32
+  mem_min : Int32
+  mem_max : Int32
   has_memory : Bool
-  table_mins : Array[Int]
+  table_mins : Array[Int32]
   use_external_data : Bool
-  total_data_bytes : Int
+  total_data_bytes : Int32
 }
 
 ///|
@@ -36,9 +36,9 @@ fn build_module_plan(
   m : WasmModule,
   cfg : TranspileConfig,
 ) -> ModulePlan raise TranspileError {
-  let sig_map : Map[String, Int] = Map([])
+  let sig_map : Map[String, Int32] = Map([])
   let canonical_sigs : Array[FuncType] = []
-  let type_to_sig : Array[Int] = Array(capacity=m.types.length())
+  let type_to_sig : Array[Int32] = Array(capacity=m.types.length())
   for ft in m.types {
     let k = sig_key(ft)
     let sid = match sig_map.get(k) {
@@ -55,14 +55,14 @@ fn build_module_plan(
 
   let sig_counts = Array::make(canonical_sigs.length(), 0)
   let funcs : Array[FuncPlan] = []
-  let used_import_fields : Map[String, Int] = Map([])
+  let used_import_fields : Map[String, Int32] = Map([])
 
   let mut mem_min = 0
   let mut mem_max = 65536
   let mut has_memory = false
   let global_types : Array[ValType] = []
   let global_muts : Array[Bool] = []
-  let table_mins : Array[Int] = []
+  let table_mins : Array[Int32] = []
 
   for imp in m.imports {
     match imp.desc {
@@ -137,7 +137,7 @@ fn build_module_plan(
   } else {
     FixedArray::make(num_imported_funcs + num_defined, true)
   }
-  let reachable_def_indices : Array[Int] = []
+  let reachable_def_indices : Array[Int32] = []
   let mut num_dropped_funcs = 0
 
   for i = 0; i < num_defined; i = i + 1 {
@@ -210,7 +210,7 @@ fn build_module_plan(
 priv struct Frame {
   label : String
   is_loop : Bool
-  base_height : Int
+  base_height : Int32
   params : Array[ValType]
   results : Array[ValType]
 }
@@ -219,23 +219,27 @@ priv struct Frame {
 priv struct FuncEmitter {
   m : WasmModule
   plan : ModulePlan
-  cur_chunk : Int
+  cur_chunk : Int32
   fn_results : Array[ValType]
   local_types : Array[ValType]
   sb : StringBuilder
-  mut indent : Int
-  mut label_counter : Int
+  mut indent : Int32
+  mut label_counter : Int32
   stack : Array[(ValType, String?)]
   frames : Array[Frame]
   mut unreachable : Bool
-  mut max_i32 : Int
-  mut max_i64 : Int
-  mut max_f32 : Int
-  mut max_f64 : Int
+  mut max_i32 : Int32
+  mut max_i64 : Int32
+  mut max_f32 : Int32
+  mut max_f64 : Int32
 }
 
 ///|
-fn FuncEmitter::slot_name(self : FuncEmitter, depth : Int, vt : ValType) -> String {
+fn FuncEmitter::slot_name(
+  self : FuncEmitter,
+  depth : Int32,
+  vt : ValType,
+) -> String {
   match vt {
     I32 | FuncRef | ExternRef | V128 => {
       if depth + 1 > self.max_i32 {
@@ -316,7 +320,9 @@ fn FuncEmitter::push_mat(
 }
 
 ///|
-fn FuncEmitter::pop_slot(self : FuncEmitter) -> (String, ValType) raise TranspileError {
+fn FuncEmitter::pop_slot(
+  self : FuncEmitter,
+) -> (String, ValType) raise TranspileError {
   if self.stack.length() == 0 {
     raise TranspileError("virtual stack underflow")
   }
@@ -329,7 +335,9 @@ fn FuncEmitter::pop_slot(self : FuncEmitter) -> (String, ValType) raise Transpil
 }
 
 ///|
-fn FuncEmitter::peek_slot(self : FuncEmitter) -> (String, ValType) raise TranspileError {
+fn FuncEmitter::peek_slot(
+  self : FuncEmitter,
+) -> (String, ValType) raise TranspileError {
   let n = self.stack.length()
   if n == 0 {
     raise TranspileError("virtual stack empty on peek")
@@ -369,7 +377,7 @@ fn FuncEmitter::next_label(self : FuncEmitter, prefix : String) -> String {
 ///|
 fn FuncEmitter::emit_branch(
   self : FuncEmitter,
-  rel_depth : Int,
+  rel_depth : Int32,
 ) -> Unit raise TranspileError {
   self.flush_stack()
   let nframes = self.frames.length()
@@ -411,7 +419,9 @@ fn FuncEmitter::emit_branch(
 }
 
 ///|
-fn FuncEmitter::emit_return_stmt(self : FuncEmitter) -> Unit raise TranspileError {
+fn FuncEmitter::emit_return_stmt(
+  self : FuncEmitter,
+) -> Unit raise TranspileError {
   self.flush_stack()
   let n = self.fn_results.length()
   if n == 0 {
@@ -439,7 +449,7 @@ fn FuncEmitter::emit_return_stmt(self : FuncEmitter) -> Unit raise TranspileErro
 fn FuncEmitter::emit_mem_addr(
   self : FuncEmitter,
   base : String,
-  offset : Int,
+  offset : Int32,
 ) -> String {
   if offset == 0 {
     base
@@ -451,7 +461,7 @@ fn FuncEmitter::emit_mem_addr(
 ///|
 fn FuncEmitter::emit_call_expr(
   self : FuncEmitter,
-  fidx : Int,
+  fidx : Int32,
   args : Array[String],
 ) -> String raise TranspileError {
   if fidx < 0 || fidx >= self.plan.funcs.length() {
@@ -536,7 +546,13 @@ fn FuncEmitter::emit_instr(
       let (params, results) = self.block_sig(bt)
       let base = self.stack.length() - params.length()
       let lbl = self.next_label("b")
-      self.frames.push({ label: lbl, is_loop: false, base_height: base, params, results })
+      self.frames.push({
+        label: lbl,
+        is_loop: false,
+        base_height: base,
+        params,
+        results,
+      })
       self.line("\{lbl}~: {")
       self.indent += 1
       self.emit_instrs(body)
@@ -574,7 +590,13 @@ fn FuncEmitter::emit_instr(
       let (params, results) = self.block_sig(bt)
       let base = self.stack.length() - params.length()
       let lbl = self.next_label("l")
-      self.frames.push({ label: lbl, is_loop: true, base_height: base, params, results })
+      self.frames.push({
+        label: lbl,
+        is_loop: true,
+        base_height: base,
+        params,
+        results,
+      })
       self.line("\{lbl}~: while true {")
       self.indent += 1
       self.emit_instrs(body)
@@ -614,7 +636,13 @@ fn FuncEmitter::emit_instr(
       let base = self.stack.length() - params.length()
       let lbl = self.next_label("i")
       let saved_stack = self.stack.copy()
-      self.frames.push({ label: lbl, is_loop: false, base_height: base, params, results })
+      self.frames.push({
+        label: lbl,
+        is_loop: false,
+        base_height: base,
+        params,
+        results,
+      })
       self.line("\{lbl}~: {")
       self.indent += 1
       self.line("if \{cond} != 0 {")
@@ -848,43 +876,73 @@ fn FuncEmitter::emit_instr(
     }
     I32Load8S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I32, "rt.mem.load_i8_s(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I32,
+        "rt.mem.load_i8_s(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
     I32Load8U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I32, "rt.mem.load_i8_u(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I32,
+        "rt.mem.load_i8_u(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
     I32Load16S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I32, "rt.mem.load_i16_s(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I32,
+        "rt.mem.load_i16_s(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
     I32Load16U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I32, "rt.mem.load_i16_u(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I32,
+        "rt.mem.load_i16_u(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
     I64Load8S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I64, "rt.mem.load_i64_8_s(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I64,
+        "rt.mem.load_i64_8_s(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
     I64Load8U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I64, "rt.mem.load_i64_8_u(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I64,
+        "rt.mem.load_i64_8_u(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
     I64Load16S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I64, "rt.mem.load_i64_16_s(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I64,
+        "rt.mem.load_i64_16_s(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
     I64Load16U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I64, "rt.mem.load_i64_16_u(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I64,
+        "rt.mem.load_i64_16_u(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
     I64Load32S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I64, "rt.mem.load_i64_32_s(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I64,
+        "rt.mem.load_i64_32_s(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
     I64Load32U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I64, "rt.mem.load_i64_32_u(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(
+        I64,
+        "rt.mem.load_i64_32_u(\{self.emit_mem_addr(a, ma.offset)})",
+      )
     }
 
     // Memory stores
@@ -928,19 +986,25 @@ fn FuncEmitter::emit_instr(
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line("rt.mem.store_8(\{self.emit_mem_addr(a, ma.offset)}, \{v}.to_int())")
+      self.line(
+        "rt.mem.store_8(\{self.emit_mem_addr(a, ma.offset)}, \{v}.to_int())",
+      )
     }
     I64Store16(ma) => {
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line("rt.mem.store_16(\{self.emit_mem_addr(a, ma.offset)}, \{v}.to_int())")
+      self.line(
+        "rt.mem.store_16(\{self.emit_mem_addr(a, ma.offset)}, \{v}.to_int())",
+      )
     }
     I64Store32(ma) => {
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line("rt.mem.store_i32(\{self.emit_mem_addr(a, ma.offset)}, \{v}.to_int())")
+      self.line(
+        "rt.mem.store_i32(\{self.emit_mem_addr(a, ma.offset)}, \{v}.to_int())",
+      )
     }
     MemorySize(_) => self.push_val(I32, "rt.mem.size()")
     MemoryGrow(_) => {
@@ -975,9 +1039,15 @@ fn FuncEmitter::emit_instr(
     I32Const(v) => self.push_val(I32, "(\{v})")
     I64Const(v) => self.push_val(I64, "(\{v}L)")
     F32Const(v) =>
-      self.push_val(F32, "Float::reinterpret_from_int(\{v.reinterpret_as_int()})")
+      self.push_val(
+        F32,
+        "Float::reinterpret_from_int(\{v.reinterpret_as_int()})",
+      )
     F64Const(v) =>
-      self.push_val(F64, "(\{v.reinterpret_as_int64()}L).reinterpret_as_double()")
+      self.push_val(
+        F64,
+        "(\{v.reinterpret_as_int64()}L).reinterpret_as_double()",
+      )
 
     // Comparisons
     I32Eqz => {
@@ -1006,7 +1076,6 @@ fn FuncEmitter::emit_instr(
       self.emit_bin(I32, fn(a, b) {
         "@rt.b2i(\{a}.reinterpret_as_uint() >= \{b}.reinterpret_as_uint())"
       })
-
     I64Eqz => {
       let (a, _) = self.pop_slot()
       self.push_val(I32, "@rt.b2i(\{a} == 0L)")
@@ -1033,7 +1102,6 @@ fn FuncEmitter::emit_instr(
       self.emit_bin(I32, fn(a, b) {
         "@rt.b2i(\{a}.reinterpret_as_uint64() >= \{b}.reinterpret_as_uint64())"
       })
-
     F32Eq | F64Eq => self.emit_bin(I32, fn(a, b) { "@rt.b2i(\{a} == \{b})" })
     F32Ne | F64Ne => self.emit_bin(I32, fn(a, b) { "@rt.b2i(\{a} != \{b})" })
     F32Lt | F64Lt => self.emit_bin(I32, fn(a, b) { "@rt.b2i(\{a} < \{b})" })
@@ -1084,9 +1152,12 @@ fn FuncEmitter::emit_instr(
     // f32 numeric
     F32Abs => self.emit_un(F32, fn(a) { "\{a}.abs()" })
     F32Neg => self.emit_un(F32, fn(a) { "(-\{a})" })
-    F32Ceil => self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double().ceil())" })
-    F32Floor => self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double().floor())" })
-    F32Trunc => self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double().trunc())" })
+    F32Ceil =>
+      self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double().ceil())" })
+    F32Floor =>
+      self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double().floor())" })
+    F32Trunc =>
+      self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double().trunc())" })
     F32Nearest => self.emit_un(F32, fn(a) { "@rt.f32_nearest(\{a})" })
     F32Sqrt => self.emit_un(F32, fn(a) { "\{a}.sqrt()" })
     F32Add => self.emit_bin(F32, fn(a, b) { "(\{a} + \{b})" })
@@ -1095,7 +1166,8 @@ fn FuncEmitter::emit_instr(
     F32Div => self.emit_bin(F32, fn(a, b) { "(\{a} / \{b})" })
     F32Min => self.emit_bin(F32, fn(a, b) { "@rt.f32_min(\{a}, \{b})" })
     F32Max => self.emit_bin(F32, fn(a, b) { "@rt.f32_max(\{a}, \{b})" })
-    F32Copysign => self.emit_bin(F32, fn(a, b) { "@rt.f32_copysign(\{a}, \{b})" })
+    F32Copysign =>
+      self.emit_bin(F32, fn(a, b) { "@rt.f32_copysign(\{a}, \{b})" })
 
     // f64 numeric
     F64Abs => self.emit_un(F64, fn(a) { "\{a}.abs()" })
@@ -1111,12 +1183,15 @@ fn FuncEmitter::emit_instr(
     F64Div => self.emit_bin(F64, fn(a, b) { "(\{a} / \{b})" })
     F64Min => self.emit_bin(F64, fn(a, b) { "@rt.f64_min(\{a}, \{b})" })
     F64Max => self.emit_bin(F64, fn(a, b) { "@rt.f64_max(\{a}, \{b})" })
-    F64Copysign => self.emit_bin(F64, fn(a, b) { "@rt.f64_copysign(\{a}, \{b})" })
+    F64Copysign =>
+      self.emit_bin(F64, fn(a, b) { "@rt.f64_copysign(\{a}, \{b})" })
 
     // Conversions
     I32WrapI64 => self.emit_un(I32, fn(a) { "\{a}.to_int()" })
-    I32TruncF32S => self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_s(\{a}.to_double())" })
-    I32TruncF32U => self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_u(\{a}.to_double())" })
+    I32TruncF32S =>
+      self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_s(\{a}.to_double())" })
+    I32TruncF32U =>
+      self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_u(\{a}.to_double())" })
     I32TruncF64S => self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_s(\{a})" })
     I32TruncF64U => self.emit_un(I32, fn(a) { "@rt.i32_trunc_f64_u(\{a})" })
     I64ExtendI32S => self.emit_un(I64, fn(a) { "\{a}.to_int64()" })
@@ -1124,13 +1199,16 @@ fn FuncEmitter::emit_instr(
       self.emit_un(I64, fn(a) {
         "\{a}.reinterpret_as_uint().to_uint64().reinterpret_as_int64()"
       })
-    I64TruncF32S => self.emit_un(I64, fn(a) { "@rt.i64_trunc_f64_s(\{a}.to_double())" })
-    I64TruncF32U => self.emit_un(I64, fn(a) { "@rt.i64_trunc_f64_u(\{a}.to_double())" })
+    I64TruncF32S =>
+      self.emit_un(I64, fn(a) { "@rt.i64_trunc_f64_s(\{a}.to_double())" })
+    I64TruncF32U =>
+      self.emit_un(I64, fn(a) { "@rt.i64_trunc_f64_u(\{a}.to_double())" })
     I64TruncF64S => self.emit_un(I64, fn(a) { "@rt.i64_trunc_f64_s(\{a})" })
     I64TruncF64U => self.emit_un(I64, fn(a) { "@rt.i64_trunc_f64_u(\{a})" })
     F32ConvertI32S => self.emit_un(F32, fn(a) { "Float::from_int(\{a})" })
     F32ConvertI32U => self.emit_un(F32, fn(a) { "@rt.f32_convert_i32_u(\{a})" })
-    F32ConvertI64S => self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double())" })
+    F32ConvertI64S =>
+      self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double())" })
     F32ConvertI64U => self.emit_un(F32, fn(a) { "@rt.f32_convert_i64_u(\{a})" })
     F32DemoteF64 => self.emit_un(F32, fn(a) { "Float::from_double(\{a})" })
     F64ConvertI32S => self.emit_un(F64, fn(a) { "\{a}.to_double()" })
@@ -1138,10 +1216,14 @@ fn FuncEmitter::emit_instr(
     F64ConvertI64S => self.emit_un(F64, fn(a) { "\{a}.to_double()" })
     F64ConvertI64U => self.emit_un(F64, fn(a) { "@rt.f64_convert_i64_u(\{a})" })
     F64PromoteF32 => self.emit_un(F64, fn(a) { "\{a}.to_double()" })
-    I32ReinterpretF32 => self.emit_un(I32, fn(a) { "\{a}.reinterpret_as_int()" })
-    I64ReinterpretF64 => self.emit_un(I64, fn(a) { "\{a}.reinterpret_as_int64()" })
-    F32ReinterpretI32 => self.emit_un(F32, fn(a) { "Float::reinterpret_from_int(\{a})" })
-    F64ReinterpretI64 => self.emit_un(F64, fn(a) { "\{a}.reinterpret_as_double()" })
+    I32ReinterpretF32 =>
+      self.emit_un(I32, fn(a) { "\{a}.reinterpret_as_int()" })
+    I64ReinterpretF64 =>
+      self.emit_un(I64, fn(a) { "\{a}.reinterpret_as_int64()" })
+    F32ReinterpretI32 =>
+      self.emit_un(F32, fn(a) { "Float::reinterpret_from_int(\{a})" })
+    F64ReinterpretI64 =>
+      self.emit_un(F64, fn(a) { "\{a}.reinterpret_as_double()" })
 
     // Sign-extension
     I32Extend8S => self.emit_un(I32, fn(a) { "@rt.i32_extend8_s(\{a})" })
@@ -1155,14 +1237,18 @@ fn FuncEmitter::emit_instr(
       self.emit_un(I32, fn(a) { "@rt.i32_trunc_sat_f64_s(\{a}.to_double())" })
     I32TruncSatF32U =>
       self.emit_un(I32, fn(a) { "@rt.i32_trunc_sat_f64_u(\{a}.to_double())" })
-    I32TruncSatF64S => self.emit_un(I32, fn(a) { "@rt.i32_trunc_sat_f64_s(\{a})" })
-    I32TruncSatF64U => self.emit_un(I32, fn(a) { "@rt.i32_trunc_sat_f64_u(\{a})" })
+    I32TruncSatF64S =>
+      self.emit_un(I32, fn(a) { "@rt.i32_trunc_sat_f64_s(\{a})" })
+    I32TruncSatF64U =>
+      self.emit_un(I32, fn(a) { "@rt.i32_trunc_sat_f64_u(\{a})" })
     I64TruncSatF32S =>
       self.emit_un(I64, fn(a) { "@rt.i64_trunc_sat_f64_s(\{a}.to_double())" })
     I64TruncSatF32U =>
       self.emit_un(I64, fn(a) { "@rt.i64_trunc_sat_f64_u(\{a}.to_double())" })
-    I64TruncSatF64S => self.emit_un(I64, fn(a) { "@rt.i64_trunc_sat_f64_s(\{a})" })
-    I64TruncSatF64U => self.emit_un(I64, fn(a) { "@rt.i64_trunc_sat_f64_u(\{a})" })
+    I64TruncSatF64S =>
+      self.emit_un(I64, fn(a) { "@rt.i64_trunc_sat_f64_s(\{a})" })
+    I64TruncSatF64U =>
+      self.emit_un(I64, fn(a) { "@rt.i64_trunc_sat_f64_u(\{a})" })
   }
 }
 
@@ -1191,7 +1277,7 @@ fn FuncEmitter::emit_bin(
 fn emit_defined_function(
   m : WasmModule,
   plan : ModulePlan,
-  def_idx : Int,
+  def_idx : Int32,
 ) -> String raise TranspileError {
   let fidx = plan.num_imported_funcs + def_idx
   let fp = plan.funcs[fidx]
@@ -1233,9 +1319,7 @@ fn emit_defined_function(
 
   let out = StringBuilder(capacity=512)
   match m.func_names.get(fidx) {
-    Some(orig_name) => {
-      out.write_string("// wasm func #\{fidx}: \{orig_name}\n")
-    }
+    Some(orig_name) => out.write_string("// wasm func #\{fidx}: \{orig_name}\n")
     None => ()
   }
   out.write_string("///|\n")
@@ -1247,14 +1331,18 @@ fn emit_defined_function(
 
   // Mutable parameter copies
   for i = 0; i < ft.params.length(); i = i + 1 {
-    out.write_string("  let mut l_\{i} : \{valtype_to_mbt(ft.params[i])} = p_\{i}\n")
+    out.write_string(
+      "  let mut l_\{i} : \{valtype_to_mbt(ft.params[i])} = p_\{i}\n",
+    )
   }
   // Zero-initialized locals
   let p_len = ft.params.length()
   for i = 0; i < body.locals.length(); i = i + 1 {
     let vt = body.locals[i]
     let idx = p_len + i
-    out.write_string("  let mut l_\{idx} : \{valtype_to_mbt(vt)} = \{valtype_zero(vt)}\n")
+    out.write_string(
+      "  let mut l_\{idx} : \{valtype_to_mbt(vt)} = \{valtype_zero(vt)}\n",
+    )
   }
   // Virtual stack slots
   for i = 0; i < fe.max_i32; i = i + 1 {

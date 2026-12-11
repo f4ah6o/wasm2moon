@@ -8,7 +8,7 @@ repository = ""
 
 license = "MIT"
 
-keywords = ["wasm", "webassembly", "transpiler", "aot", "moon-linux"]
+keywords = [ "wasm", "webassembly", "transpiler", "aot", "moon-linux" ]
 
 preferred_target = "native"
 
