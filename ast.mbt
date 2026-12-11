@@ -1,5 +1,5 @@
 ///|
-#derive(Eq, Show, Hash)
+#derive(Eq, Debug, Hash)
 pub(all) enum ValType {
   I32
   I64
@@ -11,14 +11,14 @@ pub(all) enum ValType {
 }
 
 ///|
-#derive(Eq, Show)
+#derive(Eq, Debug)
 pub(all) struct FuncType {
   params : Array[ValType]
   results : Array[ValType]
 }
 
 ///|
-#derive(Eq, Show)
+#derive(Eq, Debug)
 pub(all) enum BlockType {
   Empty
   Val(ValType)
@@ -26,7 +26,7 @@ pub(all) enum BlockType {
 }
 
 ///|
-#derive(Eq, Show)
+#derive(Eq, Debug)
 pub(all) struct Limits {
   min : Int32
   max : Int32?
@@ -35,7 +35,7 @@ pub(all) struct Limits {
 }
 
 ///|
-#derive(Eq, Show)
+#derive(Eq, Debug)
 pub(all) enum ImportDesc {
   Func(Int32) // type index
   Table(ValType, Limits)
@@ -44,7 +44,7 @@ pub(all) enum ImportDesc {
 }
 
 ///|
-#derive(Eq, Show)
+#derive(Eq, Debug)
 pub(all) struct Import {
   module_name : String
   name : String
@@ -52,7 +52,7 @@ pub(all) struct Import {
 }
 
 ///|
-#derive(Eq, Show)
+#derive(Eq, Debug)
 pub(all) enum ExportKind {
   Func
   Table
@@ -61,7 +61,7 @@ pub(all) enum ExportKind {
 }
 
 ///|
-#derive(Eq, Show)
+#derive(Eq, Debug)
 pub(all) struct Export {
   name : String
   kind : ExportKind
@@ -69,7 +69,7 @@ pub(all) struct Export {
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) struct GlobalDef {
   val_type : ValType
   is_mut : Bool
@@ -77,14 +77,14 @@ pub(all) struct GlobalDef {
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) struct TableDef {
   elem_type : ValType
   limits : Limits
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) enum ElemMode {
   Passive
   Active(Int32, Array[Instr]) // table_idx, offset_expr
@@ -92,7 +92,7 @@ pub(all) enum ElemMode {
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) struct ElemSeg {
   mode : ElemMode
   elem_type : ValType
@@ -100,28 +100,28 @@ pub(all) struct ElemSeg {
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) enum DataMode {
   Passive
   Active(Int32, Array[Instr]) // mem_idx, offset_expr
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) struct DataSeg {
   mode : DataMode
   data : Bytes
 }
 
 ///|
-#derive(Eq, Show)
+#derive(Eq, Debug)
 pub(all) struct MemArg {
   align : Int32
   offset : Int32
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) enum Instr {
   // Control
   Unreachable
@@ -359,7 +359,7 @@ pub(all) enum Instr {
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) struct FuncBody {
   locals : Array[ValType] // non-parameter locals, flattened
   body : Array[Instr]
@@ -389,13 +389,13 @@ pub(all) struct WasmModule {
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) suberror DecodeError {
   DecodeError(String)
 }
 
 ///|
-#derive(Show)
+#derive(Debug)
 pub(all) suberror TranspileError {
   TranspileError(String)
 }

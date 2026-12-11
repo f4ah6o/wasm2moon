@@ -1,6 +1,10 @@
 // Generated using `moon info`, DON'T EDIT IT
 package "f4ah6o/wasm2moon"
 
+import {
+  "moonbitlang/core/debug",
+}
+
 // Values
 pub fn decode(Bytes) -> WasmModule raise DecodeError
 
@@ -9,18 +13,18 @@ pub fn summarize(WasmModule) -> String
 pub fn transpile(WasmModule, TranspileConfig) -> TranspileOutput raise TranspileError
 
 // Errors
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) suberror DecodeError {
   DecodeError(String)
 }
 
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) suberror TranspileError {
   TranspileError(String)
 }
 
 // Types and methods
-#derive(Eq, Show)
+#derive(Eq, @debug.Debug)
 pub(all) enum BlockType {
   Empty
   Val(ValType)
@@ -32,40 +36,40 @@ pub(all) struct CustomSection {
   data : Bytes
 }
 
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) enum DataMode {
   Passive
   Active(Int32, Array[Instr])
 }
 
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) struct DataSeg {
   mode : DataMode
   data : Bytes
 }
 
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) enum ElemMode {
   Passive
   Active(Int32, Array[Instr])
   Declarative
 }
 
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) struct ElemSeg {
   mode : ElemMode
   elem_type : ValType
   func_indices : Array[Int32]
 }
 
-#derive(Eq, Show)
+#derive(Eq, @debug.Debug)
 pub(all) struct Export {
   name : String
   kind : ExportKind
   index : Int32
 }
 
-#derive(Eq, Show)
+#derive(Eq, @debug.Debug)
 pub(all) enum ExportKind {
   Func
   Table
@@ -73,13 +77,13 @@ pub(all) enum ExportKind {
   Global
 }
 
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) struct FuncBody {
   locals : Array[ValType]
   body : Array[Instr]
 }
 
-#derive(Eq, Show)
+#derive(Eq, @debug.Debug)
 pub(all) struct FuncType {
   params : Array[ValType]
   results : Array[ValType]
@@ -90,21 +94,21 @@ pub(all) struct GeneratedFile {
   content : String
 }
 
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) struct GlobalDef {
   val_type : ValType
   is_mut : Bool
   init : Array[Instr]
 }
 
-#derive(Eq, Show)
+#derive(Eq, @debug.Debug)
 pub(all) struct Import {
   module_name : String
   name : String
   desc : ImportDesc
 }
 
-#derive(Eq, Show)
+#derive(Eq, @debug.Debug)
 pub(all) enum ImportDesc {
   Func(Int32)
   Table(ValType, Limits)
@@ -112,7 +116,7 @@ pub(all) enum ImportDesc {
   Global(ValType, Bool)
 }
 
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) enum Instr {
   Unreachable
   Nop
@@ -314,7 +318,7 @@ pub(all) enum Instr {
   I64TruncSatF64U
 }
 
-#derive(Eq, Show)
+#derive(Eq, @debug.Debug)
 pub(all) struct Limits {
   min : Int32
   max : Int32?
@@ -322,13 +326,13 @@ pub(all) struct Limits {
   shared : Bool
 }
 
-#derive(Eq, Show)
+#derive(Eq, @debug.Debug)
 pub(all) struct MemArg {
   align : Int32
   offset : Int32
 }
 
-#derive(Show)
+#derive(@debug.Debug)
 pub(all) struct TableDef {
   elem_type : ValType
   limits : Limits
@@ -357,7 +361,7 @@ pub(all) struct TranspileStats {
   total_data_bytes : Int32
 }
 
-#derive(Eq, Hash, Show)
+#derive(Eq, Hash, @debug.Debug)
 pub(all) enum ValType {
   I32
   I64

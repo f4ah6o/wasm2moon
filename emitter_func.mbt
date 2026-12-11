@@ -21,7 +21,6 @@ priv struct ModulePlan {
   funcs : Array[FuncPlan] // indexed by wasm func idx (imports first, then defined)
   num_imported_funcs : Int32
   global_types : Array[ValType]
-  global_muts : Array[Bool]
   num_imported_globals : Int32
   mem_min : Int32
   mem_max : Int32
@@ -61,7 +60,6 @@ fn build_module_plan(
   let mut mem_max = 65536
   let mut has_memory = false
   let global_types : Array[ValType] = []
-  let global_muts : Array[Bool] = []
   let table_mins : Array[Int32] = []
 
   for imp in m.imports {
@@ -102,10 +100,7 @@ fn build_module_plan(
           None => 65536
         }
       }
-      Global(vt, is_mut) => {
-        global_types.push(vt)
-        global_muts.push(is_mut)
-      }
+      Global(vt, _) => global_types.push(vt)
       Table(_, lim) => table_mins.push(lim.min)
     }
   }
@@ -124,7 +119,6 @@ fn build_module_plan(
   }
   for g in m.globals {
     global_types.push(g.val_type)
-    global_muts.push(g.is_mut)
   }
   for t in m.tables {
     table_mins.push(t.limits.min)
@@ -195,7 +189,6 @@ fn build_module_plan(
     funcs,
     num_imported_funcs,
     global_types,
-    global_muts,
     num_imported_globals,
     mem_min,
     mem_max,
@@ -223,11 +216,10 @@ priv struct FuncEmitter {
   fn_results : Array[ValType]
   local_types : Array[ValType]
   sb : StringBuilder
-  mut indent : Int32
   mut label_counter : Int32
   stack : Array[(ValType, String?)]
   frames : Array[Frame]
-  mut unreachable : Bool
+  mut is_unreachable : Bool
   mut max_i32 : Int32
   mut max_i64 : Int32
   mut max_f32 : Int32
@@ -335,21 +327,6 @@ fn FuncEmitter::pop_slot(
 }
 
 ///|
-fn FuncEmitter::peek_slot(
-  self : FuncEmitter,
-) -> (String, ValType) raise TranspileError {
-  let n = self.stack.length()
-  if n == 0 {
-    raise TranspileError("virtual stack empty on peek")
-  }
-  let (vt, pending) = self.stack[n - 1]
-  match pending {
-    Some(expr) => (expr, vt)
-    None => (self.slot_name(n - 1, vt), vt)
-  }
-}
-
-///|
 fn FuncEmitter::block_sig(
   self : FuncEmitter,
   bt : BlockType,
@@ -419,9 +396,7 @@ fn FuncEmitter::emit_branch(
 }
 
 ///|
-fn FuncEmitter::emit_return_stmt(
-  self : FuncEmitter,
-) -> Unit raise TranspileError {
+fn FuncEmitter::emit_return_stmt(self : FuncEmitter) -> Unit {
   self.flush_stack()
   let n = self.fn_results.length()
   if n == 0 {
@@ -446,11 +421,7 @@ fn FuncEmitter::emit_return_stmt(
 }
 
 ///|
-fn FuncEmitter::emit_mem_addr(
-  self : FuncEmitter,
-  base : String,
-  offset : Int32,
-) -> String {
+fn emit_mem_addr(base : String, offset : Int32) -> String {
   if offset == 0 {
     base
   } else {
@@ -523,7 +494,7 @@ fn FuncEmitter::emit_instrs(
   instrs : Array[Instr],
 ) -> Unit raise TranspileError {
   for instr in instrs {
-    if self.unreachable {
+    if self.is_unreachable {
       return
     }
     self.emit_instr(instr)
@@ -538,7 +509,7 @@ fn FuncEmitter::emit_instr(
   match instr {
     Unreachable => {
       self.line("abort(\"wasm trap: unreachable\")")
-      self.unreachable = true
+      self.is_unreachable = true
     }
     Nop => ()
     Block(bt, body) => {
@@ -554,9 +525,8 @@ fn FuncEmitter::emit_instr(
         results,
       })
       self.line("\{lbl}~: {")
-      self.indent += 1
       self.emit_instrs(body)
-      if !self.unreachable {
+      if !self.is_unreachable {
         self.flush_stack()
         // Ensure results sit at base..base+results.length()-1
         let cur_h = self.stack.length()
@@ -573,10 +543,9 @@ fn FuncEmitter::emit_instr(
           }
         }
       }
-      self.indent -= 1
       self.line("}")
       let _ = self.frames.pop()
-      self.unreachable = false
+      self.is_unreachable = false
       while self.stack.length() > base {
         let _ = self.stack.pop()
       }
@@ -598,9 +567,8 @@ fn FuncEmitter::emit_instr(
         results,
       })
       self.line("\{lbl}~: while true {")
-      self.indent += 1
       self.emit_instrs(body)
-      if !self.unreachable {
+      if !self.is_unreachable {
         self.flush_stack()
         let cur_h = self.stack.length()
         let arity = results.length()
@@ -617,10 +585,9 @@ fn FuncEmitter::emit_instr(
         }
         self.line("break \{lbl}~")
       }
-      self.indent -= 1
       self.line("}")
       let _ = self.frames.pop()
-      self.unreachable = false
+      self.is_unreachable = false
       while self.stack.length() > base {
         let _ = self.stack.pop()
       }
@@ -644,11 +611,9 @@ fn FuncEmitter::emit_instr(
         results,
       })
       self.line("\{lbl}~: {")
-      self.indent += 1
       self.line("if \{cond} != 0 {")
-      self.indent += 1
       self.emit_instrs(then_body)
-      if !self.unreachable {
+      if !self.is_unreachable {
         self.flush_stack()
         let cur_h = self.stack.length()
         let arity = results.length()
@@ -664,17 +629,15 @@ fn FuncEmitter::emit_instr(
           }
         }
       }
-      self.indent -= 1
       if else_body.length() > 0 {
         self.line("} else {")
-        self.indent += 1
         self.stack.clear()
         for item in saved_stack {
           self.stack.push(item)
         }
-        self.unreachable = false
+        self.is_unreachable = false
         self.emit_instrs(else_body)
-        if !self.unreachable {
+        if !self.is_unreachable {
           self.flush_stack()
           let cur_h = self.stack.length()
           let arity = results.length()
@@ -690,13 +653,11 @@ fn FuncEmitter::emit_instr(
             }
           }
         }
-        self.indent -= 1
       }
       self.line("}")
-      self.indent -= 1
       self.line("}")
       let _ = self.frames.pop()
-      self.unreachable = false
+      self.is_unreachable = false
       while self.stack.length() > base {
         let _ = self.stack.pop()
       }
@@ -707,39 +668,31 @@ fn FuncEmitter::emit_instr(
     }
     Br(depth) => {
       self.emit_branch(depth)
-      self.unreachable = true
+      self.is_unreachable = true
     }
     BrIf(depth) => {
       let (cond, _) = self.pop_slot()
       self.line("if \{cond} != 0 {")
-      self.indent += 1
       self.emit_branch(depth)
-      self.indent -= 1
       self.line("}")
     }
     BrTable(targets, def) => {
       let (idx, _) = self.pop_slot()
       self.line("match \{idx} {")
-      self.indent += 1
       for i = 0; i < targets.length(); i = i + 1 {
         self.line("\{i} => {")
-        self.indent += 1
         self.emit_branch(targets[i])
-        self.indent -= 1
         self.line("}")
       }
       self.line("_ => {")
-      self.indent += 1
       self.emit_branch(def)
-      self.indent -= 1
       self.line("}")
-      self.indent -= 1
       self.line("}")
-      self.unreachable = true
+      self.is_unreachable = true
     }
     Return => {
       self.emit_return_stmt()
-      self.unreachable = true
+      self.is_unreachable = true
     }
     Call(fidx) => {
       let fp = self.plan.funcs[fidx]
@@ -860,89 +813,59 @@ fn FuncEmitter::emit_instr(
     // Memory loads
     I32Load(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I32, "rt.mem.load_i32(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(I32, "rt.mem.load_i32(\{emit_mem_addr(a, ma.offset)})")
     }
     I64Load(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(I64, "rt.mem.load_i64(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(I64, "rt.mem.load_i64(\{emit_mem_addr(a, ma.offset)})")
     }
     F32Load(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(F32, "rt.mem.load_f32(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(F32, "rt.mem.load_f32(\{emit_mem_addr(a, ma.offset)})")
     }
     F64Load(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(F64, "rt.mem.load_f64(\{self.emit_mem_addr(a, ma.offset)})")
+      self.push_val(F64, "rt.mem.load_f64(\{emit_mem_addr(a, ma.offset)})")
     }
     I32Load8S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I32,
-        "rt.mem.load_i8_s(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I32, "rt.mem.load_i8_s(\{emit_mem_addr(a, ma.offset)})")
     }
     I32Load8U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I32,
-        "rt.mem.load_i8_u(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I32, "rt.mem.load_i8_u(\{emit_mem_addr(a, ma.offset)})")
     }
     I32Load16S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I32,
-        "rt.mem.load_i16_s(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I32, "rt.mem.load_i16_s(\{emit_mem_addr(a, ma.offset)})")
     }
     I32Load16U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I32,
-        "rt.mem.load_i16_u(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I32, "rt.mem.load_i16_u(\{emit_mem_addr(a, ma.offset)})")
     }
     I64Load8S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I64,
-        "rt.mem.load_i64_8_s(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I64, "rt.mem.load_i64_8_s(\{emit_mem_addr(a, ma.offset)})")
     }
     I64Load8U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I64,
-        "rt.mem.load_i64_8_u(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I64, "rt.mem.load_i64_8_u(\{emit_mem_addr(a, ma.offset)})")
     }
     I64Load16S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I64,
-        "rt.mem.load_i64_16_s(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I64, "rt.mem.load_i64_16_s(\{emit_mem_addr(a, ma.offset)})")
     }
     I64Load16U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I64,
-        "rt.mem.load_i64_16_u(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I64, "rt.mem.load_i64_16_u(\{emit_mem_addr(a, ma.offset)})")
     }
     I64Load32S(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I64,
-        "rt.mem.load_i64_32_s(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I64, "rt.mem.load_i64_32_s(\{emit_mem_addr(a, ma.offset)})")
     }
     I64Load32U(ma) => {
       let (a, _) = self.pop_slot()
-      self.push_val(
-        I64,
-        "rt.mem.load_i64_32_u(\{self.emit_mem_addr(a, ma.offset)})",
-      )
+      self.push_val(I64, "rt.mem.load_i64_32_u(\{emit_mem_addr(a, ma.offset)})")
     }
 
     // Memory stores
@@ -950,52 +873,50 @@ fn FuncEmitter::emit_instr(
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line("rt.mem.store_i32(\{self.emit_mem_addr(a, ma.offset)}, \{v})")
+      self.line("rt.mem.store_i32(\{emit_mem_addr(a, ma.offset)}, \{v})")
     }
     I64Store(ma) => {
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line("rt.mem.store_i64(\{self.emit_mem_addr(a, ma.offset)}, \{v})")
+      self.line("rt.mem.store_i64(\{emit_mem_addr(a, ma.offset)}, \{v})")
     }
     F32Store(ma) => {
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line("rt.mem.store_f32(\{self.emit_mem_addr(a, ma.offset)}, \{v})")
+      self.line("rt.mem.store_f32(\{emit_mem_addr(a, ma.offset)}, \{v})")
     }
     F64Store(ma) => {
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line("rt.mem.store_f64(\{self.emit_mem_addr(a, ma.offset)}, \{v})")
+      self.line("rt.mem.store_f64(\{emit_mem_addr(a, ma.offset)}, \{v})")
     }
     I32Store8(ma) => {
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line("rt.mem.store_8(\{self.emit_mem_addr(a, ma.offset)}, \{v})")
+      self.line("rt.mem.store_8(\{emit_mem_addr(a, ma.offset)}, \{v})")
     }
     I32Store16(ma) => {
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line("rt.mem.store_16(\{self.emit_mem_addr(a, ma.offset)}, \{v})")
+      self.line("rt.mem.store_16(\{emit_mem_addr(a, ma.offset)}, \{v})")
     }
     I64Store8(ma) => {
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
-      self.line(
-        "rt.mem.store_8(\{self.emit_mem_addr(a, ma.offset)}, \{v}.to_int())",
-      )
+      self.line("rt.mem.store_8(\{emit_mem_addr(a, ma.offset)}, \{v}.to_int())")
     }
     I64Store16(ma) => {
       let (v, _) = self.pop_slot()
       let (a, _) = self.pop_slot()
       self.flush_stack()
       self.line(
-        "rt.mem.store_16(\{self.emit_mem_addr(a, ma.offset)}, \{v}.to_int())",
+        "rt.mem.store_16(\{emit_mem_addr(a, ma.offset)}, \{v}.to_int())",
       )
     }
     I64Store32(ma) => {
@@ -1003,7 +924,7 @@ fn FuncEmitter::emit_instr(
       let (a, _) = self.pop_slot()
       self.flush_stack()
       self.line(
-        "rt.mem.store_i32(\{self.emit_mem_addr(a, ma.offset)}, \{v}.to_int())",
+        "rt.mem.store_i32(\{emit_mem_addr(a, ma.offset)}, \{v}.to_int())",
       )
     }
     MemorySize(_) => self.push_val(I32, "rt.mem.size()")
@@ -1301,11 +1222,10 @@ fn emit_defined_function(
     fn_results: ft.results,
     local_types,
     sb: StringBuilder(capacity=256),
-    indent: 1,
     label_counter: 0,
     stack: [],
     frames: [],
-    unreachable: false,
+    is_unreachable: false,
     max_i32: 0,
     max_i64: 0,
     max_f32: 0,
@@ -1313,7 +1233,7 @@ fn emit_defined_function(
   }
 
   fe.emit_instrs(body.body)
-  if !fe.unreachable {
+  if !fe.is_unreachable {
     fe.emit_return_stmt()
   }
 
@@ -1359,7 +1279,7 @@ fn emit_defined_function(
   }
 
   out.write_string(fe.sb.to_string())
-  if fe.unreachable && ft.results.length() > 0 {
+  if fe.is_unreachable && ft.results.length() > 0 {
     out.write_string("  abort(\"unreachable\")\n")
   }
   out.write_string("}\n\n")

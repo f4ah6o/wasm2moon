@@ -139,19 +139,19 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     (11, data_sec),
   ])
 
-  let m = decode(wasm)
+  let m = @wasm2moon.decode(wasm)
   assert_eq(m.types.length(), 2)
   assert_eq(m.codes.length(), 3)
   assert_eq(m.exports.length(), 4)
 
   // Force cross-chunk calls by setting chunk_size = 1
-  let cfg : TranspileConfig = {
+  let cfg : @wasm2moon.TranspileConfig = {
     mod_name: "test/demo",
     chunk_size: 1,
     external_data_threshold: 65536,
     enable_dce: true,
   }
-  let out = transpile(m, cfg)
+  let out = @wasm2moon.transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 3)
   assert_eq(out.stats.num_defined_funcs, 3)
   assert_eq(out.stats.num_imports, 1)
