@@ -13,6 +13,30 @@ extern "C" fn boot_clock_ns(clock_id : Int) -> Int64 = "boot_clock_ns"
 extern "C" fn boot_exit(code : Int) -> Unit = "boot_exit"
 
 ///|
+extern "C" fn boot_sched_init(
+  fork_fn : FuncRef[(Int64, Int64) -> Unit],
+) -> Unit = "boot_sched_init"
+
+///|
+extern "C" fn boot_wasm_switch_to(
+  prev : Int64,
+  next : Int64,
+  is_new : Int,
+  prev_dead : Int,
+) -> Int64 = "boot_wasm_switch_to"
+
+///|
+let active_module : Ref[@boot.Module?] = Ref(None)
+
+///|
+fn ret_from_fork_trampoline(prev : Int64, next : Int64) -> Unit {
+  match active_module.val {
+    Some(m) => m.ret_from_fork(prev, next)
+    None => abort("ret_from_fork called before Module initialization")
+  }
+}
+
+///|
 fn write_cstr(mem : @rt.Memory, addr : Int, s : Bytes) -> Unit {
   mem.write_bytes(addr, s)
   mem.store_8(addr + s.length(), 0)
@@ -29,17 +53,13 @@ fn main {
 
   let arg0 = b"vmlinux"
   let arg1 = b"console=hvc0 rdinit=/init"
-  let initrd_pos : Ref[Int] = Ref::new(0)
-  let initrd_open : Ref[Bool] = Ref::new(false)
-  let rng_state : Ref[Int64] = Ref::new(0x123456789ABCDEF0L)
+  let initrd_pos : Ref[Int] = Ref(0)
+  let initrd_open : Ref[Bool] = Ref(false)
+  let rng_state : Ref[Int64] = Ref(0x123456789ABCDEF0L)
 
   let host : @rt.Host = {
     unkernel_wasm_switch_to: fn(_rt, prev, next, is_new, prev_dead) {
-      println(
-        "\n[moon-linux] >>> REACHED wasm_switch_to(prev=\{prev}, next=\{next}, is_new=\{is_new}, prev_dead=\{prev_dead})! Early Linux kernel boot succeeded! <<<",
-      )
-      boot_exit(0)
-      prev
+      boot_wasm_switch_to(prev, next, is_new, prev_dead)
     },
     unkernel_wasm_snapshot_point: fn(_rt, _a, _b, _c, _d) { 0 },
     unkernel_wasm_dump_stacktrace: fn(_rt, _a, _b) { () },
@@ -121,11 +141,11 @@ fn main {
     },
     wasi_snapshot_preview1_fd_prestat_get: fn(rt, fd, buf) {
       if fd == 3 {
-        rt.mem.store_i32(buf, 0) // preopentype dir
-        rt.mem.store_i32(buf + 4, 1) // "/"
+        rt.mem.store_i32(buf, 0)
+        rt.mem.store_i32(buf + 4, 1)
         0
       } else {
-        8 // EBADF
+        8
       }
     },
     wasi_snapshot_preview1_path_open: fn(
@@ -141,7 +161,6 @@ fn main {
       opened_fd_ptr,
     ) {
       if dirfd == 3 && path_len == 6 {
-        // check "initrd"
         if rt.mem.data[path_ptr] == b'i' && rt.mem.data[path_ptr + 5] == b'd' {
           initrd_open.val = true
           initrd_pos.val = 0
@@ -149,7 +168,7 @@ fn main {
           return 0
         }
       }
-      44 // ENOENT
+      44
     },
     wasi_snapshot_preview1_fd_close: fn(_rt, fd) {
       if fd == 4 {
@@ -160,14 +179,13 @@ fn main {
     wasi_snapshot_preview1_fd_filestat_get: fn(rt, fd, buf) {
       if fd == 4 && initrd_open.val {
         rt.mem.fill(buf, 0, 64)
-        rt.mem.store_8(buf + 16, 4) // regular file
+        rt.mem.store_8(buf + 16, 4)
         rt.mem.store_i64(buf + 32, initrd_bin.length().to_int64())
         0
       } else {
         8
       }
     },
-    // Optional unkernel host drivers (stubbed to disabled / 0)
     unkernel_wasm_driver_fb_init: fn(_rt) { 0L },
     unkernel_wasm_driver_fb_mode: fn(_rt) { 0 },
     unkernel_wasm_driver_fb_attach: fn(_rt, _a, _b, _c, _d, _e) { -1 },
@@ -232,13 +250,16 @@ fn main {
     unkernel_wasm_driver_vsock_rx_len: fn(_rt) { 0 },
     unkernel_wasm_driver_vsock_recv: fn(_rt, _a, _b) { 0 },
     unkernel_wasm_driver_vsock_keep: fn(_rt, _a, _b) { 0 },
-    unkernel_kw_host_jit_caps: fn(_rt) { 0 }, // disable JIT -> kwemu interpreter
+    unkernel_kw_host_jit_caps: fn(_rt) { 0 },
     unkernel_kw_host_jit_free: fn(_rt, _a) { () },
     unkernel_kw_host_jit_compile: fn(_rt, _a, _b, _c, _d) { -1 },
   }
 
   println("[moon-linux] Instantiating Pure MoonBit Linux kernel module...")
   let m = @boot.Module::new(host~, data_bin~)
+  active_module.val = Some(m)
+  boot_sched_init(fn(prev, next) { ret_from_fork_trampoline(prev, next) })
+
   let abi = m.kw_abi_version()
   println("[moon-linux] kw_abi_version() = \{abi}")
   println("[moon-linux] Calling _start()...")

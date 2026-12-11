@@ -3,7 +3,12 @@
 #include <string.h>
 #include <time.h>
 #include <stdint.h>
+#include <pthread.h>
 #include "moonbit.h"
+
+// ============================================================================
+// File I/O, Console, Clock
+// ============================================================================
 
 moonbit_bytes_t boot_read_file(moonbit_bytes_t path_bytes) {
   int32_t plen = Moonbit_array_length(path_bytes);
@@ -40,4 +45,173 @@ int64_t boot_clock_ns(int32_t clock_id) {
 void boot_exit(int32_t code) {
   fflush(stdout);
   exit(code);
+}
+
+// ============================================================================
+// Cooperative Stackful Task Switcher for unkernel wasm_switch_to
+//
+// Each Linux kernel task gets its own OS thread (2 MiB stack), but strictly
+// ONE thread holds the CPU token (`runnable == 1`) at any instant, so MoonBit
+// runtime state is never accessed concurrently.
+// Works identically on Linux (x86_64/arm64) and macOS (arm64).
+// ============================================================================
+
+typedef void (*fork_fn_t)(int64_t prev, int64_t next);
+
+typedef struct Task {
+  int64_t id;
+  pthread_t tid;
+  pthread_cond_t cv;
+  int runnable;
+  int dead;
+  int is_main;
+  int64_t from_prev;
+  struct Task *next;
+} Task;
+
+static pthread_mutex_t g_sched_mu = PTHREAD_MUTEX_INITIALIZER;
+static Task *g_tasks = NULL;
+static Task *g_current = NULL;
+static fork_fn_t g_fork_fn = NULL;
+static int g_shutdown = 0;
+
+static Task *find_task_locked(int64_t id) {
+  for (Task *t = g_tasks; t != NULL; t = t->next) {
+    if (t->id == id) return t;
+  }
+  return NULL;
+}
+
+static void remove_task_locked(Task *target) {
+  Task **pp = &g_tasks;
+  while (*pp) {
+    if (*pp == target) {
+      *pp = target->next;
+      return;
+    }
+    pp = &(*pp)->next;
+  }
+}
+
+static Task *alloc_task_locked(int64_t id, int is_main) {
+  Task *t = (Task *)calloc(1, sizeof(Task));
+  t->id = id;
+  t->is_main = is_main;
+  pthread_cond_init(&t->cv, NULL);
+  t->next = g_tasks;
+  g_tasks = t;
+  return t;
+}
+
+static void *task_trampoline(void *arg) {
+  Task *self = (Task *)arg;
+  pthread_mutex_lock(&g_sched_mu);
+  while (!self->runnable && !g_shutdown) {
+    pthread_cond_wait(&self->cv, &g_sched_mu);
+  }
+  if (g_shutdown) {
+    pthread_mutex_unlock(&g_sched_mu);
+    return NULL;
+  }
+  g_current = self;
+  int64_t prev = self->from_prev;
+  int64_t next = self->id;
+  pthread_mutex_unlock(&g_sched_mu);
+
+  if (g_fork_fn) {
+    g_fork_fn(prev, next);
+  }
+
+  // If a task returns from ret_from_fork without switching away, clean up.
+  pthread_mutex_lock(&g_sched_mu);
+  remove_task_locked(self);
+  pthread_mutex_unlock(&g_sched_mu);
+  pthread_cond_destroy(&self->cv);
+  free(self);
+  return NULL;
+}
+
+void boot_sched_init(fork_fn_t fork_fn) {
+  pthread_mutex_lock(&g_sched_mu);
+  g_fork_fn = fork_fn;
+  g_shutdown = 0;
+  if (!g_current) {
+    Task *main_t = alloc_task_locked(0, 1);
+    main_t->runnable = 1;
+    g_current = main_t;
+  }
+  pthread_mutex_unlock(&g_sched_mu);
+}
+
+int64_t boot_wasm_switch_to(
+  int64_t prev,
+  int64_t next,
+  int32_t is_new,
+  int32_t prev_dead
+) {
+  pthread_mutex_lock(&g_sched_mu);
+
+  Task *cur = g_current;
+  if (!cur) {
+    cur = alloc_task_locked(prev, 1);
+    g_current = cur;
+  }
+  // Bind current task's real Linux task_struct address on first switch.
+  if (cur->id == 0 && prev != 0) {
+    cur->id = prev;
+  }
+
+  if (prev_dead) {
+    cur->dead = 1;
+    remove_task_locked(cur);
+  } else {
+    cur->runnable = 0;
+  }
+
+  Task *nxt = find_task_locked(next);
+  if (is_new || !nxt) {
+    if (nxt) {
+      // Old task with same address being replaced
+      remove_task_locked(nxt);
+    }
+    nxt = alloc_task_locked(next, 0);
+    nxt->from_prev = prev;
+    nxt->runnable = 1;
+
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&attr, 2 * 1024 * 1024);
+    pthread_create(&nxt->tid, &attr, task_trampoline, nxt);
+    pthread_attr_destroy(&attr);
+  } else {
+    nxt->from_prev = prev;
+    nxt->runnable = 1;
+    pthread_cond_signal(&nxt->cv);
+  }
+
+  if (prev_dead) {
+    int is_main = cur->is_main;
+    pthread_mutex_unlock(&g_sched_mu);
+    if (!is_main) {
+      pthread_cond_destroy(&cur->cv);
+      free(cur);
+      pthread_exit(NULL);
+    }
+    // Main thread parked until process exit if task 0 ever dies.
+    pthread_mutex_lock(&g_sched_mu);
+    while (!g_shutdown) {
+      pthread_cond_wait(&cur->cv, &g_sched_mu);
+    }
+    pthread_mutex_unlock(&g_sched_mu);
+    return prev;
+  }
+
+  while (!cur->runnable && !g_shutdown) {
+    pthread_cond_wait(&cur->cv, &g_sched_mu);
+  }
+  g_current = cur;
+  int64_t ret = cur->from_prev;
+  pthread_mutex_unlock(&g_sched_mu);
+  return ret;
 }
