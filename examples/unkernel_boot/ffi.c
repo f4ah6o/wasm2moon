@@ -14,7 +14,7 @@
 //
 // Weak defaults return NULL/0 so standard builds without embedded blobs
 // transparently fall back to reading external files from disk.
-// `tools/build_split_native.py --single-binary / --embed-*` links strong
+// `moon run tools/build_split_native -- --single-binary / --embed-*` links strong
 // overrides backed by `.incbin` sections so the executable can boot standalone.
 // ============================================================================
 
