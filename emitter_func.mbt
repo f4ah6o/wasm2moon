@@ -28,6 +28,7 @@ priv struct ModulePlan {
   mem_max : Int32
   has_memory : Bool
   table_mins : Array[Int32]
+  table_maxs : Array[Int32]
   use_external_data : Bool
   total_data_bytes : Int32
 }
@@ -63,6 +64,7 @@ fn build_module_plan(
   let mut has_memory = false
   let global_types : Array[ValType] = []
   let table_mins : Array[Int32] = []
+  let table_maxs : Array[Int32] = []
 
   for imp in m.imports {
     match imp.desc {
@@ -104,7 +106,15 @@ fn build_module_plan(
         }
       }
       Global(vt, _) => global_types.push(vt)
-      Table(_, lim) => table_mins.push(lim.min)
+      Table(_, lim) => {
+        table_mins.push(lim.min)
+        table_maxs.push(
+          match lim.max {
+            Some(mx) => mx
+            None => -1
+          },
+        )
+      }
     }
   }
   let num_imported_funcs = funcs.length()
@@ -125,6 +135,12 @@ fn build_module_plan(
   }
   for t in m.tables {
     table_mins.push(t.limits.min)
+    table_maxs.push(
+      match t.limits.max {
+        Some(mx) => mx
+        None => -1
+      },
+    )
   }
 
   let chunk_size = if cfg.chunk_size <= 0 { 250 } else { cfg.chunk_size }
@@ -282,6 +298,7 @@ fn build_module_plan(
     mem_max,
     has_memory,
     table_mins,
+    table_maxs,
     use_external_data,
     total_data_bytes,
   }
@@ -513,7 +530,7 @@ fn emit_mem_addr(base : String, offset : Int32) -> String {
   if offset == 0 {
     base
   } else {
-    "(\{base} + \{offset})"
+    "@rt.mem_addr(\{base}, \{offset})"
   }
 }
 
@@ -828,9 +845,11 @@ fn FuncEmitter::emit_instr(
     }
     RefFunc(fidx) => self.push_val(FuncRef, fidx.to_string())
     Drop => {
-      let _ = self.pop_slot()
+      let (v, _) = self.pop_slot()
+      self.line("ignore(\{v})")
     }
     Select(_) => {
+      self.flush_stack()
       let (c, _) = self.pop_slot()
       let (v2, vt) = self.pop_slot()
       let (v1, _) = self.pop_slot()
@@ -1161,14 +1180,20 @@ fn FuncEmitter::emit_instr(
     I64Rotr => self.emit_bin(I64, fn(a, b) { "@rt.i64_rotr(\{a}, \{b})" })
 
     // f32 numeric
-    F32Abs => self.emit_un(F32, fn(a) { "\{a}.abs()" })
-    F32Neg => self.emit_un(F32, fn(a) { "(-\{a})" })
+    F32Abs => self.emit_un(F32, fn(a) { "@rt.f32_abs(\{a})" })
+    F32Neg => self.emit_un(F32, fn(a) { "@rt.f32_neg(\{a})" })
     F32Ceil =>
-      self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double().ceil())" })
+      self.emit_un(F32, fn(a) {
+        "Float::from_double(@rt.f64_ceil(\{a}.to_double()))"
+      })
     F32Floor =>
-      self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double().floor())" })
+      self.emit_un(F32, fn(a) {
+        "Float::from_double(@rt.f64_floor(\{a}.to_double()))"
+      })
     F32Trunc =>
-      self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double().trunc())" })
+      self.emit_un(F32, fn(a) {
+        "Float::from_double(@rt.f64_trunc(\{a}.to_double()))"
+      })
     F32Nearest => self.emit_un(F32, fn(a) { "@rt.f32_nearest(\{a})" })
     F32Sqrt => self.emit_un(F32, fn(a) { "\{a}.sqrt()" })
     F32Add => self.emit_bin(F32, fn(a, b) { "(\{a} + \{b})" })
@@ -1181,11 +1206,11 @@ fn FuncEmitter::emit_instr(
       self.emit_bin(F32, fn(a, b) { "@rt.f32_copysign(\{a}, \{b})" })
 
     // f64 numeric
-    F64Abs => self.emit_un(F64, fn(a) { "\{a}.abs()" })
-    F64Neg => self.emit_un(F64, fn(a) { "(-\{a})" })
-    F64Ceil => self.emit_un(F64, fn(a) { "\{a}.ceil()" })
-    F64Floor => self.emit_un(F64, fn(a) { "\{a}.floor()" })
-    F64Trunc => self.emit_un(F64, fn(a) { "\{a}.trunc()" })
+    F64Abs => self.emit_un(F64, fn(a) { "@rt.f64_abs(\{a})" })
+    F64Neg => self.emit_un(F64, fn(a) { "@rt.f64_neg(\{a})" })
+    F64Ceil => self.emit_un(F64, fn(a) { "@rt.f64_ceil(\{a})" })
+    F64Floor => self.emit_un(F64, fn(a) { "@rt.f64_floor(\{a})" })
+    F64Trunc => self.emit_un(F64, fn(a) { "@rt.f64_trunc(\{a})" })
     F64Nearest => self.emit_un(F64, fn(a) { "@rt.f64_nearest(\{a})" })
     F64Sqrt => self.emit_un(F64, fn(a) { "\{a}.sqrt()" })
     F64Add => self.emit_bin(F64, fn(a, b) { "(\{a} + \{b})" })
@@ -1218,8 +1243,7 @@ fn FuncEmitter::emit_instr(
     I64TruncF64U => self.emit_un(I64, fn(a) { "@rt.i64_trunc_f64_u(\{a})" })
     F32ConvertI32S => self.emit_un(F32, fn(a) { "Float::from_int(\{a})" })
     F32ConvertI32U => self.emit_un(F32, fn(a) { "@rt.f32_convert_i32_u(\{a})" })
-    F32ConvertI64S =>
-      self.emit_un(F32, fn(a) { "Float::from_double(\{a}.to_double())" })
+    F32ConvertI64S => self.emit_un(F32, fn(a) { "@rt.f32_convert_i64_s(\{a})" })
     F32ConvertI64U => self.emit_un(F32, fn(a) { "@rt.f32_convert_i64_u(\{a})" })
     F32DemoteF64 => self.emit_un(F32, fn(a) { "Float::from_double(\{a})" })
     F64ConvertI32S => self.emit_un(F64, fn(a) { "\{a}.to_double()" })
