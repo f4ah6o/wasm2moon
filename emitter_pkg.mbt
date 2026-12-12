@@ -78,6 +78,10 @@ fn compute_snapshot_schema_hash(m : WasmModule, plan : ModulePlan) -> Int32 {
 fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
   let sb = StringBuilder(capacity=8192)
 
+  // Shared memory metadata
+  let shared_lit = if plan.mem_shared { "true" } else { "false" }
+  sb.write_string("///|\npub const MEM_SHARED : Bool = \{shared_lit}\n\n")
+
   // Host struct
   sb.write_string("///|\npub(all) struct Host {\n")
   let mut has_imports = false
@@ -87,6 +91,11 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
         has_imports = true
         let ft = plan.canonical_sigs[fp.sig_id]
         let fty = fn_type_to_mbt(ft, "")
+        match fp.import_origin {
+          Some((orig_mod, orig_name)) =>
+            sb.write_string("  // import: \"\{orig_mod}\".\"\{orig_name}\"\n")
+          None => ()
+        }
         sb.write_string("  \{field} : \{fty}\n")
       }
       None => ()
