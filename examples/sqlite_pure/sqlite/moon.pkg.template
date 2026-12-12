@@ -1,0 +1,5 @@
+import {
+  "sqlite_pure/boot",
+  "sqlite_pure/rt",
+  "moonbitlang/core/encoding/utf8",
+}
