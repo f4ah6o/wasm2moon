@@ -3,6 +3,18 @@
 extern "C" fn boot_read_file(path : Bytes) -> Bytes = "boot_read_file"
 
 ///|
+extern "C" fn boot_embedded_data() -> Bytes = "boot_embedded_data"
+
+///|
+extern "C" fn boot_embedded_initrd() -> Bytes = "boot_embedded_initrd"
+
+///|
+extern "C" fn boot_embedded_disk() -> Bytes = "boot_embedded_disk"
+
+///|
+extern "C" fn boot_embedded_data_img() -> Bytes = "boot_embedded_data_img"
+
+///|
 #borrow(data)
 extern "C" fn boot_write_stdout(data : Bytes, len : Int) -> Unit = "boot_write_stdout"
 
@@ -56,12 +68,36 @@ fn write_cstr(mem : @rt.Memory, addr : Int, s : Bytes) -> Unit {
 }
 
 ///|
+fn load_kernel_asset(embedded : Bytes, path : Bytes) -> (Bytes, String) {
+  if embedded.length() > 0 {
+    (embedded, "embedded")
+  } else {
+    (boot_read_file(path), "file")
+  }
+}
+
+///|
+fn load_disk_asset(path : Bytes, embedded : Bytes) -> (Bytes, String) {
+  let external = boot_read_file(path)
+  if external.length() > 0 {
+    (external, "file")
+  } else if embedded.length() > 0 {
+    (embedded, "embedded")
+  } else {
+    (b"", "none")
+  }
+}
+
+///|
 fn main {
   println("[moon-linux] Loading data.bin and initrd.bin...")
-  let data_bin = boot_read_file(b"data.bin")
-  let initrd_bin = boot_read_file(b"initrd.bin")
+  let (data_bin, data_src) = load_kernel_asset(boot_embedded_data(), b"data.bin")
+  let (initrd_bin, initrd_src) = load_kernel_asset(
+    boot_embedded_initrd(),
+    b"initrd.bin",
+  )
   println(
-    "[moon-linux] data.bin=\{data_bin.length()} bytes, initrd.bin=\{initrd_bin.length()} bytes",
+    "[moon-linux] data.bin=\{data_bin.length()} bytes (\{data_src}), initrd.bin=\{initrd_bin.length()} bytes (\{initrd_src})",
   )
 
   let arg0 = b"vmlinux"
@@ -71,15 +107,22 @@ fn main {
   let rng_state : Ref[Int64] = Ref(0x123456789ABCDEF0L)
   let vsock = VsockHost::new()
   let kwblk = KwBlk::new()
-  let disk_img = boot_read_file(b"disk.img")
+  let (disk_img, disk_src) = load_disk_asset(b"disk.img", boot_embedded_disk())
   let d0 = kwblk.attach(b"disk.img", disk_img)
   if d0 >= 0 {
-    println("[moon-linux] Attached kwblk#\{d0} disk.img (\{disk_img.length()} bytes, fd=\{kwblk.disks[d0].fd})")
+    println(
+      "[moon-linux] Attached kwblk#\{d0} disk.img (\{disk_img.length()} bytes, src=\{disk_src}, fd=\{kwblk.disks[d0].fd})",
+    )
   }
-  let data_img = boot_read_file(b"data.img")
+  let (data_img, data_img_src) = load_disk_asset(
+    b"data.img",
+    boot_embedded_data_img(),
+  )
   let d1 = kwblk.attach(b"data.img", data_img)
   if d1 >= 0 {
-    println("[moon-linux] Attached kwblk#\{d1} data.img (\{data_img.length()} bytes, fd=\{kwblk.disks[d1].fd})")
+    println(
+      "[moon-linux] Attached kwblk#\{d1} data.img (\{data_img.length()} bytes, src=\{data_img_src}, fd=\{kwblk.disks[d1].fd})",
+    )
   }
 
   let host : @rt.Host = {
