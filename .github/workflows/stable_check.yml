@@ -75,3 +75,60 @@ jobs:
       - name: moon test --release
         run: |
           moon test --target all --release
+
+  spec-conformance:
+    name: spec conformance (js + native ratchet)
+    runs-on: ubuntu-latest
+    env:
+      WABT_VERSION: "1.0.42"
+      WASM_SPEC_TAG: "wg-2.0"
+      CORE_SPEC_FILTER: "i32,i64,conversions,memory,memory_copy,memory_fill,memory_grow,memory_size,data,block,loop,if,br,br_if,br_table,call,call_indirect,select,local_get,local_set,global,table_copy,table_grow,table_size,return_call"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MoonBit toolchain
+        uses: moonbit-community/setup-moonbit@04293a8a813bfd4b6c2fce22701b52ae1050d100
+
+      - name: moon update
+        run: moon update
+
+      - name: Prepare wabt and WebAssembly spec fixtures
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://github.com/WebAssembly/wabt/releases/download/${WABT_VERSION}/wabt-${WABT_VERSION}-linux-x64.tar.gz" \
+            | tar -xz -C /tmp
+          WAST2JSON="/tmp/wabt-${WABT_VERSION}/bin/wast2json"
+          "$WAST2JSON" --version
+
+          git clone --depth 1 --branch "${WASM_SPEC_TAG}" --filter=blob:none --sparse \
+            https://github.com/WebAssembly/spec.git /tmp/wasm_spec
+          git -C /tmp/wasm_spec sparse-checkout set test/core
+
+          mkdir -p /tmp/spec_json
+          IFS=',' read -ra WASTS <<< "${CORE_SPEC_FILTER}"
+          for name in "${WASTS[@]}"; do
+            f="/tmp/wasm_spec/test/core/${name}.wast"
+            if [ -f "$f" ]; then
+              mkdir -p "/tmp/spec_json/${name}"
+              "$WAST2JSON" "$f" -o "/tmp/spec_json/${name}/${name}.json"
+            fi
+          done
+
+      - name: Run core spec conformance ratchet (js + native)
+        run: |
+          moon run tools/spec_runner -- \
+            --spec-json-dir /tmp/spec_json \
+            --target both \
+            --filter "${CORE_SPEC_FILTER}" \
+            --batch-size 16 \
+            --baseline tools/spec_runner/core_baseline.json
+
+      - name: Run external data split differential check (js vs native)
+        run: |
+          moon run tools/spec_runner -- \
+            --spec-json-dir /tmp/spec_json \
+            --target both \
+            --filter memory,data \
+            --batch-size 16 \
+            --external-data-threshold 0 \
+            --fail-on-target-diff
