@@ -4,15 +4,20 @@ struct RunnerArgs {
   target : String
   filter : Array[String]
   jobs : Int32
+  batch_size : Int32
+  external_data_threshold : Int32
   check_negative : Bool
+  fail_on_target_diff : Bool
   out_json : String
+  baseline : String
+  write_baseline : String
   show_help : Bool
 }
 
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native] [--filter a,b] [--jobs N] [--check-negative] [--out-json FILE]",
+    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native|both] [--filter a,b] [--jobs N] [--batch-size N] [--external-data-threshold N] [--check-negative] [--fail-on-target-diff] [--out-json FILE] [--baseline FILE] [--write-baseline FILE]",
   )
 }
 
@@ -47,8 +52,13 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
   if jobs < 1 {
     jobs = 1
   }
+  let mut batch_size = 16
+  let mut external_data_threshold = 2147483647
   let mut check_negative = false
+  let mut fail_on_target_diff = false
   let mut out_json = ""
+  let mut baseline = ""
+  let mut write_baseline = ""
   let mut show_help = false
 
   let mut i = 0
@@ -68,8 +78,8 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
       }
       i += 1
       target = args[i]
-      if target != "js" && target != "native" {
-        return Err("error: --target must be 'js' or 'native'")
+      if target != "js" && target != "native" && target != "both" {
+        return Err("error: --target must be 'js', 'native', or 'both'")
       }
     } else if a == "--filter" {
       if i + 1 >= args.length() {
@@ -86,14 +96,46 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
       if jobs < 1 {
         jobs = 1
       }
+    } else if a == "--batch-size" {
+      if i + 1 >= args.length() {
+        return Err("error: --batch-size requires a value")
+      }
+      i += 1
+      batch_size = @common.parse_int_or(args[i], 16)
+      if batch_size < 1 {
+        batch_size = 1
+      }
+    } else if a == "--external-data-threshold" {
+      if i + 1 >= args.length() {
+        return Err("error: --external-data-threshold requires a value")
+      }
+      i += 1
+      external_data_threshold = @common.parse_int_or(args[i], 2147483647)
+      if external_data_threshold < 0 {
+        external_data_threshold = 0
+      }
     } else if a == "--check-negative" {
       check_negative = true
+    } else if a == "--fail-on-target-diff" {
+      fail_on_target_diff = true
     } else if a == "--out-json" {
       if i + 1 >= args.length() {
         return Err("error: --out-json requires a value")
       }
       i += 1
       out_json = args[i]
+    } else if a == "--baseline" {
+      if i + 1 >= args.length() {
+        return Err("error: --baseline requires a value")
+      }
+      i += 1
+      baseline = args[i]
+    } else if a == "--write-baseline" {
+      if i + 1 >= args.length() {
+        return Err("error: --write-baseline requires a value")
+      }
+      i += 1
+      write_baseline = args[i]
     } else {
       return Err("error: unknown argument \{a}")
     }
@@ -105,8 +147,13 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
     target,
     filter,
     jobs,
+    batch_size,
+    external_data_threshold,
     check_negative,
+    fail_on_target_diff,
     out_json,
+    baseline,
+    write_baseline,
     show_help,
   })
 }
@@ -391,6 +438,7 @@ struct ModuleTask {
 
 ///|
 struct ModuleResult {
+  mod_id : String
   mut transpile_ok : Bool
   mut compile_ok : Bool
   mut skipped_reason : String?
@@ -406,8 +454,9 @@ struct ModuleResult {
 }
 
 ///|
-fn ModuleResult::new() -> ModuleResult {
+fn ModuleResult::new(mod_id : String) -> ModuleResult {
   {
+    mod_id,
     transpile_ok: false,
     compile_ok: false,
     skipped_reason: None,
@@ -424,16 +473,94 @@ fn ModuleResult::new() -> ModuleResult {
 }
 
 ///|
-struct PendingTestJob {
-  res : ModuleResult
-  out_dir : String
+fn ModuleResult::clone_base(self : ModuleResult) -> ModuleResult {
+  {
+    mod_id: self.mod_id,
+    transpile_ok: self.transpile_ok,
+    compile_ok: false,
+    skipped_reason: self.skipped_reason,
+    error: self.error,
+    ret_total: self.ret_total,
+    ret_pass: 0,
+    ret_fail: self.ret_fail,
+    ret_skip: self.ret_skip,
+    trap_total: self.trap_total,
+    trap_pass: 0,
+    trap_skip: self.trap_skip,
+    fail_samples: [],
+  }
 }
 
 ///|
-struct RunningJob {
-  job : PendingTestJob
+struct PreparedModule {
+  pkg_name : String
+  wasm_mod : @w2m.WasmModule
+  test_code : String
+  base_res : ModuleResult
+}
+
+///|
+struct BatchJob {
+  batch_dir : String
+  items : Array[PreparedModule]
+  is_fallback : Bool
+}
+
+///|
+struct RunningBatchJob {
+  job : BatchJob
+  results : Array[ModuleResult]
   out_log : String
   err_log : String
+}
+
+///|
+struct TargetReport {
+  target : String
+  results : Array[ModuleResult]
+  elapsed_ms : Int64
+}
+
+///|
+fn pkg_safe_name(s : String) -> String {
+  let sb = StringBuilder(capacity=s.length() + 4)
+  for ch in s {
+    if (ch >= 'a' && ch <= 'z') ||
+      (ch >= 'A' && ch <= 'Z') ||
+      (ch >= '0' && ch <= '9') ||
+      ch == '_' {
+      sb.write_char(ch)
+    } else {
+      sb.write_char('_')
+    }
+  }
+  let raw = sb.to_string()
+  if raw.length() == 0 {
+    return "m"
+  }
+  let c0 = raw.to_array()[0]
+  if (c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') {
+    raw
+  } else {
+    "m_" + raw
+  }
+}
+
+///|
+fn format_bytes_literal(b : Bytes) -> String {
+  let sb = StringBuilder(capacity=b.length() * 4 + 4)
+  sb.write_string("b\"")
+  let hex = "0123456789abcdef"
+  for i = 0; i < b.length(); i = i + 1 {
+    let v = b[i].to_int()
+    let hi = (v >> 4) & 0xF
+    let lo = v & 0xF
+    sb.write_string("\\x")
+    sb.write_char(hex[hi].to_int().unsafe_to_char())
+    sb.write_char(hex[lo].to_int().unsafe_to_char())
+  }
+  sb.write_char('"')
+  sb.to_string()
 }
 
 ///|
@@ -509,8 +636,11 @@ fn parse_total_tests(combined : String) -> (Int32, Int32, Int32)? {
 }
 
 ///|
-fn parse_spec_fails(combined : String) -> (Int32, Array[String])? {
-  let marker = "SPEC_FAILS="
+fn parse_spec_fails_for(
+  combined : String,
+  mod_id : String,
+) -> (Int32, Array[String])? {
+  let marker = "SPEC_FAILS[\{mod_id}]="
   let pos = find_substr(combined, marker)
   if pos < 0 {
     return None
@@ -545,11 +675,75 @@ fn parse_spec_fails(combined : String) -> (Int32, Array[String])? {
 }
 
 ///|
-fn prepare_module_job(
+fn count_failed_traps_for(combined : String, mod_id : String) -> Int32 {
+  let needle = "(\"panic trap__\{mod_id}__"
+  let mut count = 0
+  for line in @common.split_lines(combined) {
+    if line.contains(needle) && line.contains(") failed:") {
+      count += 1
+    }
+  }
+  count
+}
+
+///|
+fn apply_batch_output(combined : String, results : Array[ModuleResult]) -> Bool {
+  match parse_total_tests(combined) {
+    None => false
+    Some((_, _, failed_t)) => {
+      if failed_t == 0 {
+        for res in results {
+          let active_ret = res.ret_total - res.ret_skip
+          let active_trap = res.trap_total - res.trap_skip
+          res.compile_ok = true
+          res.ret_pass = active_ret
+          res.ret_fail = 0
+          res.trap_pass = active_trap
+        }
+        return true
+      }
+      for res in results {
+        let active_ret = res.ret_total - res.ret_skip
+        let active_trap = res.trap_total - res.trap_skip
+        res.compile_ok = true
+        match parse_spec_fails_for(combined, res.mod_id) {
+          Some((nf, samples)) => {
+            res.ret_fail = nf
+            res.ret_pass = if active_ret > nf { active_ret - nf } else { 0 }
+            for s in samples {
+              res.fail_samples.push(s)
+            }
+          }
+          None => {
+            let ret_failed_marker = "(\"spec_returns__\{res.mod_id}\") failed:"
+            if combined.contains(ret_failed_marker) {
+              res.ret_fail = active_ret
+              res.ret_pass = 0
+              res.fail_samples.push("runtime trap/crash in spec_returns")
+            } else {
+              res.ret_pass = active_ret
+              res.ret_fail = 0
+            }
+          }
+        }
+        let mut trap_failed = count_failed_traps_for(combined, res.mod_id)
+        if trap_failed > active_trap {
+          trap_failed = active_trap
+        }
+        res.trap_pass = active_trap - trap_failed
+      }
+      true
+    }
+  }
+}
+
+///|
+fn prepare_module(
   task : ModuleTask,
-  work_root : String,
-) -> (ModuleResult, PendingTestJob?) {
-  let res = ModuleResult::new()
+  external_data_threshold : Int32,
+) -> (ModuleResult, PreparedModule?) {
+  let mod_id = "\{task.wast_name}_m\{task.mod_idx}"
+  let res = ModuleResult::new(mod_id)
   let wasm_bytes = @sys.read_file(task.wasm_path)
   let m = @w2m.decode(wasm_bytes) catch {
     @w2m.DecodeError(msg) => {
@@ -601,12 +795,13 @@ fn prepare_module_job(
     return (res, None)
   }
 
-  let mod_id = "\{task.wast_name}_m\{task.mod_idx}"
-  let cfg : @w2m.TranspileConfig = {
-    ..@w2m.TranspileConfig::default("spec/\{mod_id}"),
-    external_data_threshold: 2147483647,
+  // Probe transpile once with default module name to validate transpile_ok
+  // and check whether external data_bin is emitted.
+  let probe_cfg : @w2m.TranspileConfig = {
+    ..@w2m.TranspileConfig::default("spec/\{pkg_safe_name(mod_id)}"),
+    external_data_threshold,
   }
-  let out = @w2m.transpile(m, cfg) catch {
+  let probe_out = @w2m.transpile(m, probe_cfg) catch {
     @w2m.TranspileError(msg) => {
       res.error = Some("TranspileError: " + msg)
       for c in task.commands {
@@ -624,11 +819,13 @@ fn prepare_module_job(
   }
   res.transpile_ok = true
 
-  let out_dir = @common.path_join(work_root, mod_id)
-  let _ = @sys.mkdir_p(out_dir)
-  for f in out.files {
-    let fpath = @common.path_join(out_dir, f.path)
-    let _ = @sys.write_text(fpath, f.content)
+  let data_bin_opt = match probe_out.data_bin {
+    Some(b) => if b.length() > 0 { Some(b) } else { None }
+    None => None
+  }
+  let mod_ctor = match data_bin_opt {
+    Some(_) => "Module::new(data_bin=_spec_data_bin)"
+    None => "Module::new()"
   }
 
   let has_state = m.tables.length() > 0 ||
@@ -636,10 +833,21 @@ fn prepare_module_job(
     m.globals.length() > 0
   let export_map = build_export_map(m.exports)
 
-  let lines : Array[String] = [
-    "///|", "test \"spec_returns\" {", "  let m = Module::new()", "  ignore(m)",
-    "  let fails : Array[String] = []",
-  ]
+  let lines : Array[String] = []
+  match data_bin_opt {
+    Some(db) => {
+      lines.push("///|")
+      lines.push("let _spec_data_bin : Bytes = " + format_bytes_literal(db))
+      lines.push("")
+    }
+    None => ()
+  }
+  lines.push("///|")
+  lines.push("test \"spec_returns__\{mod_id}\" {")
+  lines.push("  let m = \{mod_ctor}")
+  lines.push("  ignore(m)")
+  lines.push("  let fails : Array[String] = []")
+
   let prior_calls : Array[String] = []
   let trap_tests : Array[String] = []
   let mut ret_idx = 0
@@ -780,8 +988,8 @@ fn prepare_module_job(
       res.trap_total += 1
       let tlines : Array[String] = [
         "///|",
-        "test \"panic trap_\{trap_idx}_L\{line_no}\" {",
-        "  let m = Module::new()",
+        "test \"panic trap__\{mod_id}__\{trap_idx}_L\{line_no}\" {",
+        "  let m = \{mod_ctor}",
       ]
       if has_state && prior_calls.length() <= 100 {
         for pc in prior_calls {
@@ -798,7 +1006,7 @@ fn prepare_module_job(
   lines.push("  if fails.length() > 0 {")
   lines.push("    let sb = StringBuilder()")
   lines.push(
-    "    sb.write_string(\"SPEC_FAILS=\" + fails.length().to_string() + \":\")",
+    "    sb.write_string(\"SPEC_FAILS[\{mod_id}]=\" + fails.length().to_string() + \":\")",
   )
   lines.push("    for i = 0; i < fails.length() && i < 8; i = i + 1 {")
   lines.push("      if i > 0 { sb.write_string(\",\") }")
@@ -812,69 +1020,155 @@ fn prepare_module_job(
     "\n\n" +
     @common.join_strings(trap_tests, "\n\n") +
     "\n"
-  let test_path = @common.path_join(out_dir, "boot/spec_test.mbt")
-  let _ = @sys.write_text(test_path, test_code)
 
-  (res, Some({ res, out_dir, }))
+  let pkg_name = pkg_safe_name(mod_id)
+  (res, Some({ pkg_name, wasm_mod: m, test_code, base_res: res, }))
 }
 
 ///|
-fn finish_job(rjob : RunningJob) -> Unit {
-  let res = rjob.job.res
-  let stdout = if @sys.is_file(rjob.out_log) {
-    @sys.read_text(rjob.out_log)
-  } else {
-    ""
-  }
-  let stderr = if @sys.is_file(rjob.err_log) {
-    @sys.read_text(rjob.err_log)
-  } else {
-    ""
-  }
-  let combined = stdout + "\n" + stderr
-  let _ = @sys.remove_dir_all(rjob.job.out_dir)
+fn materialize_batch(
+  work_root : String,
+  batch_id : Int32,
+  items : Array[PreparedModule],
+  external_data_threshold : Int32,
+  is_fallback : Bool,
+) -> BatchJob {
+  let prefix = if is_fallback { "solo" } else { "batch" }
+  let batch_mod = "spec/\{prefix}_\{batch_id}"
+  let batch_dir = @common.path_join(work_root, "\{prefix}_\{batch_id}")
+  let _ = @sys.mkdir_p(batch_dir)
+  let root_mod = "name = \"\{batch_mod}\"\nversion = \"0.1.0\"\npreferred_target = \"native\"\n"
+  let _ = @sys.write_text(@common.path_join(batch_dir, "moon.mod"), root_mod)
 
-  let active_ret = res.ret_total - res.ret_skip
-  let active_trap = res.trap_total - res.trap_skip
-
-  match parse_total_tests(combined) {
-    None => {
-      res.compile_ok = false
-      res.error = Some(classify_compile_error(combined))
-      res.ret_fail = active_ret
-      return
+  for item in items {
+    let sub_mod_name = "\{batch_mod}/\{item.pkg_name}"
+    let cfg : @w2m.TranspileConfig = {
+      ..@w2m.TranspileConfig::default(sub_mod_name),
+      external_data_threshold,
     }
-    Some((_, _, failed_t)) => {
-      res.compile_ok = true
-      match parse_spec_fails(combined) {
-        Some((nf, samples)) => {
-          res.ret_fail = nf
-          res.ret_pass = if active_ret > nf { active_ret - nf } else { 0 }
-          for s in samples {
-            res.fail_samples.push(s)
+    let out = @w2m.transpile(item.wasm_mod, cfg) catch { _ => continue }
+    let sub_dir = @common.path_join(batch_dir, item.pkg_name)
+    let _ = @sys.mkdir_p(sub_dir)
+    for f in out.files {
+      if f.path == "moon.mod" {
+        continue
+      }
+      let fpath = @common.path_join(sub_dir, f.path)
+      let _ = @sys.write_text(fpath, f.content)
+    }
+    let test_path = @common.path_join(sub_dir, "boot/spec_test.mbt")
+    let _ = @sys.write_text(test_path, item.test_code)
+  }
+
+  { batch_dir, items, is_fallback, }
+}
+
+///|
+fn run_batches_for_target(
+  target : String,
+  batches : Array[BatchJob],
+  static_results : Array[ModuleResult],
+  work_root : String,
+  log_dir : String,
+  jobs : Int32,
+  external_data_threshold : Int32,
+) -> TargetReport {
+  let t0 = @sys.now_ms()
+  let all_results : Array[ModuleResult] = []
+  for sr in static_results {
+    all_results.push(sr.clone_base())
+  }
+
+  // Queue of (BatchJob, Array[ModuleResult]) so fallback jobs can append dynamically
+  let queue : Array[(BatchJob, Array[ModuleResult])] = []
+  for b in batches {
+    let b_res : Array[ModuleResult] = []
+    for item in b.items {
+      let mr = item.base_res.clone_base()
+      all_results.push(mr)
+      b_res.push(mr)
+    }
+    queue.push((b, b_res))
+  }
+
+  let active : Map[Int64, RunningBatchJob] = Map([])
+  let mut next_idx = 0
+  let mut next_fallback_id = 100000
+
+  while next_idx < queue.length() || active.length() > 0 {
+    while next_idx < queue.length() && active.length() < jobs {
+      let (bjob, bres) = queue[next_idx]
+      let jid = next_idx
+      next_idx += 1
+      let out_log = @common.path_join(log_dir, "\{target}_job_\{jid}.out")
+      let err_log = @common.path_join(log_dir, "\{target}_job_\{jid}.err")
+      let pid = @sys.spawn_cmd(
+        ["moon", "test", "--target", target],
+        bjob.batch_dir,
+        out_log,
+        err_log,
+      )
+      if pid <= 0L {
+        for r in bres {
+          r.compile_ok = false
+          r.error = Some("failed to spawn moon test")
+          r.ret_fail = r.ret_total - r.ret_skip
+        }
+      } else {
+        active[pid] = { job: bjob, results: bres, out_log, err_log, }
+      }
+    }
+    if active.length() > 0 {
+      let (pid, _) = @sys.wait_any()
+      match active.get(pid) {
+        Some(rjob) => {
+          active.remove(pid)
+          let stdout = if @sys.is_file(rjob.out_log) {
+            @sys.read_text(rjob.out_log)
+          } else {
+            ""
+          }
+          let stderr = if @sys.is_file(rjob.err_log) {
+            @sys.read_text(rjob.err_log)
+          } else {
+            ""
+          }
+          let combined = stdout + "\n" + stderr
+          let ok = apply_batch_output(combined, rjob.results)
+          if !ok {
+            if rjob.job.items.length() > 1 && !rjob.job.is_fallback {
+              // Batch failed to compile: isolate by running each module solo.
+              for k = 0; k < rjob.job.items.length(); k = k + 1 {
+                let item = rjob.job.items[k]
+                let mr = rjob.results[k]
+                let fb_id = next_fallback_id
+                next_fallback_id += 1
+                let solo = materialize_batch(
+                  work_root,
+                  fb_id,
+                  [item],
+                  external_data_threshold,
+                  true,
+                )
+                queue.push((solo, [mr]))
+              }
+            } else {
+              let err_msg = classify_compile_error(combined)
+              for r in rjob.results {
+                r.compile_ok = false
+                r.error = Some(err_msg)
+                r.ret_fail = r.ret_total - r.ret_skip
+              }
+            }
           }
         }
-        None =>
-          if combined.contains("spec_returns failed") {
-            res.ret_fail = active_ret
-            res.ret_pass = 0
-            res.fail_samples.push("runtime trap/crash in spec_returns")
-          } else {
-            res.ret_pass = active_ret
-            res.ret_fail = 0
-          }
+        None => ()
       }
-      let ret_test_failed = if res.ret_fail > 0 { 1 } else { 0 }
-      let mut trap_failed = failed_t - ret_test_failed
-      if trap_failed < 0 {
-        trap_failed = 0
-      }
-      if trap_failed > active_trap {
-        trap_failed = active_trap
-      }
-      res.trap_pass = active_trap - trap_failed
     }
   }
+
+  all_results.sort_by(fn(a, b) { a.mod_id.compare(b.mod_id) })
+  { target, results: all_results, elapsed_ms: @sys.now_ms() - t0, }
 }
 
 ///|
@@ -938,6 +1232,290 @@ fn escape_json_str(s : String) -> String {
 }
 
 ///|
+struct TargetStats {
+  mods_total : Int32
+  mods_skipped : Int32
+  mods_transpile_ok : Int32
+  mods_compile_ok : Int32
+  ret_total : Int32
+  ret_pass : Int32
+  ret_skip : Int32
+  trap_total : Int32
+  trap_pass : Int32
+  trap_skip : Int32
+  errors : Array[(String, Int32)]
+}
+
+///|
+fn aggregate_report(rep : TargetReport) -> TargetStats {
+  let mut mods_total = 0
+  let mut mods_skipped = 0
+  let mut mods_transpile_ok = 0
+  let mut mods_compile_ok = 0
+  let mut ret_total = 0
+  let mut ret_pass = 0
+  let mut ret_skip = 0
+  let mut trap_total = 0
+  let mut trap_pass = 0
+  let mut trap_skip = 0
+  let error_counts : Map[String, Int32] = Map([])
+
+  for r in rep.results {
+    mods_total += 1
+    if r.skipped_reason is Some(_) {
+      mods_skipped += 1
+    }
+    if r.transpile_ok {
+      mods_transpile_ok += 1
+    }
+    if r.compile_ok {
+      mods_compile_ok += 1
+    }
+    ret_total += r.ret_total
+    ret_pass += r.ret_pass
+    ret_skip += r.ret_skip
+    trap_total += r.trap_total
+    trap_pass += r.trap_pass
+    trap_skip += r.trap_skip
+    match r.error {
+      Some(err) => {
+        let prev = match error_counts.get(err) {
+          Some(c) => c
+          None => 0
+        }
+        error_counts[err] = prev + 1
+      }
+      None => ()
+    }
+  }
+
+  let err_list : Array[(String, Int32)] = []
+  error_counts.each(fn(k, v) { err_list.push((k, v)) })
+  err_list.sort_by(fn(a, b) { b.1.compare(a.1) })
+
+  {
+    mods_total,
+    mods_skipped,
+    mods_transpile_ok,
+    mods_compile_ok,
+    ret_total,
+    ret_pass,
+    ret_skip,
+    trap_total,
+    trap_pass,
+    trap_skip,
+    errors: err_list,
+  }
+}
+
+///|
+fn print_target_summary(rep : TargetReport, st : TargetStats) -> Unit {
+  let runnable = st.mods_total - st.mods_skipped
+  let active_ret = st.ret_total - st.ret_skip
+  let active_trap = st.trap_total - st.trap_skip
+  let active_all = active_ret + active_trap
+  let pass_all = st.ret_pass + st.trap_pass
+
+  println("")
+  println("=== SUMMARY (target=\{rep.target}) ===")
+  println("Elapsed: \{@common.format_elapsed_ms(rep.elapsed_ms)}")
+  println(
+    "Modules: \{st.mods_total} total, \{st.mods_skipped} skipped (linking/imports), \{runnable} runnable",
+  )
+  if runnable > 0 {
+    println(
+      "  Transpile OK: \{st.mods_transpile_ok}/\{runnable} (\{format_pct(st.mods_transpile_ok, runnable)})",
+    )
+    println(
+      "  Compile OK:   \{st.mods_compile_ok}/\{runnable} (\{format_pct(st.mods_compile_ok, runnable)})",
+    )
+  }
+  if active_ret > 0 {
+    println(
+      "assert_return: \{st.ret_pass}/\{active_ret} (\{format_pct(st.ret_pass, active_ret)}) [skipped: \{st.ret_skip}]",
+    )
+  }
+  if active_trap > 0 {
+    println(
+      "assert_trap:   \{st.trap_pass}/\{active_trap} (\{format_pct(st.trap_pass, active_trap)}) [skipped: \{st.trap_skip}]",
+    )
+  }
+  if active_all > 0 {
+    println(
+      "OVERALL EXEC:  \{pass_all}/\{active_all} (\{format_pct(pass_all, active_all)})",
+    )
+  }
+
+  if st.errors.length() > 0 {
+    println("")
+    println("Top module errors (\{rep.target}):")
+    let max_err = if st.errors.length() < 15 { st.errors.length() } else { 15 }
+    for i = 0; i < max_err; i = i + 1 {
+      let (err, cnt) = st.errors[i]
+      println("  \{cnt}x  \{err}")
+    }
+  }
+}
+
+///|
+fn diff_target_reports(
+  js_rep : TargetReport,
+  nat_rep : TargetReport,
+) -> Array[String] {
+  let nat_map : Map[String, ModuleResult] = Map([])
+  for r in nat_rep.results {
+    nat_map[r.mod_id] = r
+  }
+  let diffs : Array[String] = []
+  for jr in js_rep.results {
+    if jr.skipped_reason is Some(_) {
+      continue
+    }
+    match nat_map.get(jr.mod_id) {
+      None => diffs.push("\{jr.mod_id}: missing in native report")
+      Some(nr) =>
+        if jr.compile_ok != nr.compile_ok || jr.ret_pass != nr.ret_pass {
+          diffs.push(
+            "\{jr.mod_id}: js(compile=\{jr.compile_ok}, ret=\{jr.ret_pass}/\{jr.ret_total - jr.ret_skip}) != native(compile=\{nr.compile_ok}, ret=\{nr.ret_pass}/\{nr.ret_total - nr.ret_skip})",
+          )
+        }
+    }
+  }
+  diffs
+}
+
+///|
+fn format_target_baseline_json(rep : TargetReport, st : TargetStats) -> String {
+  let sb = StringBuilder(capacity=4096)
+  let active_ret = st.ret_total - st.ret_skip
+  let active_trap = st.trap_total - st.trap_skip
+  sb.write_string("    {\n")
+  sb.write_string("      \"mods_total\": \{st.mods_total},\n")
+  sb.write_string("      \"mods_skipped\": \{st.mods_skipped},\n")
+  sb.write_string("      \"transpile_ok\": \{st.mods_transpile_ok},\n")
+  sb.write_string("      \"compile_ok\": \{st.mods_compile_ok},\n")
+  sb.write_string("      \"ret_pass\": \{st.ret_pass},\n")
+  sb.write_string("      \"ret_active\": \{active_ret},\n")
+  sb.write_string("      \"trap_pass\": \{st.trap_pass},\n")
+  sb.write_string("      \"trap_active\": \{active_trap},\n")
+  sb.write_string("      \"modules\": {\n")
+  for i = 0; i < rep.results.length(); i = i + 1 {
+    let r = rep.results[i]
+    let comma = if i + 1 < rep.results.length() { "," } else { "" }
+    let r_act = r.ret_total - r.ret_skip
+    let t_act = r.trap_total - r.trap_skip
+    let sk = r.skipped_reason is Some(_)
+    sb.write_string(
+      "        \{escape_json_str(r.mod_id)}: {\"compile_ok\": \{r.compile_ok}, \"skipped\": \{sk}, \"ret_pass\": \{r.ret_pass}, \"ret_active\": \{r_act}, \"trap_pass\": \{r.trap_pass}, \"trap_active\": \{t_act}}\{comma}\n",
+    )
+  }
+  sb.write_string("      }\n")
+  sb.write_string("    }")
+  sb.to_string()
+}
+
+///|
+fn format_baseline_document(
+  target_arg : String,
+  reports : Array[(TargetReport, TargetStats)],
+) -> String {
+  let sb = StringBuilder(capacity=8192)
+  sb.write_string("{\n")
+  sb.write_string("  \"target\": \{escape_json_str(target_arg)},\n")
+  sb.write_string("  \"targets\": {\n")
+  for i = 0; i < reports.length(); i = i + 1 {
+    let (rep, st) = reports[i]
+    let comma = if i + 1 < reports.length() { "," } else { "" }
+    sb.write_string("    \{escape_json_str(rep.target)}:\n")
+    sb.write_string(format_target_baseline_json(rep, st))
+    sb.write_string("\{comma}\n")
+  }
+  sb.write_string("  }\n")
+  sb.write_string("}\n")
+  sb.to_string()
+}
+
+///|
+fn json_get_bool(obj : Map[String, Json], key : String) -> Bool {
+  match obj.get(key) {
+    Some(True) => true
+    _ => false
+  }
+}
+
+///|
+fn check_baseline_ratchet(
+  baseline_text : String,
+  reports : Array[TargetReport],
+) -> Result[(Array[String], Array[String]), String] {
+  let parsed = @json.parse(baseline_text) catch {
+    e => return Err("failed to parse baseline JSON: \{e}")
+  }
+  let targets_obj = match parsed {
+    Object(root) =>
+      match root.get("targets") {
+        Some(Object(t)) => t
+        _ => return Err("baseline JSON missing 'targets' object")
+      }
+    _ => return Err("baseline JSON root must be an object")
+  }
+  let regressions : Array[String] = []
+  let improvements : Array[String] = []
+  for rep in reports {
+    let base_target = match targets_obj.get(rep.target) {
+      Some(Object(o)) => o
+      _ => continue
+    }
+    let base_mods = match base_target.get("modules") {
+      Some(Object(m)) => m
+      _ => continue
+    }
+    let cur_map : Map[String, ModuleResult] = Map([])
+    for r in rep.results {
+      cur_map[r.mod_id] = r
+    }
+    for r in rep.results {
+      match base_mods.get(r.mod_id) {
+        Some(Object(bm)) => {
+          let b_skip = json_get_bool(bm, "skipped")
+          if b_skip {
+            continue
+          }
+          let b_compile = json_get_bool(bm, "compile_ok")
+          let b_ret = json_get_int(bm, "ret_pass")
+          let b_trap = json_get_int(bm, "trap_pass")
+          if b_compile && !r.compile_ok {
+            regressions.push(
+              "[\{rep.target}] \{r.mod_id}: compile_ok regressed (true -> false)",
+            )
+          }
+          if r.ret_pass < b_ret {
+            regressions.push(
+              "[\{rep.target}] \{r.mod_id}: ret_pass regressed (\{b_ret} -> \{r.ret_pass})",
+            )
+          } else if r.ret_pass > b_ret {
+            improvements.push(
+              "[\{rep.target}] \{r.mod_id}: ret_pass improved (\{b_ret} -> \{r.ret_pass})",
+            )
+          }
+          if r.trap_pass < b_trap {
+            regressions.push(
+              "[\{rep.target}] \{r.mod_id}: trap_pass regressed (\{b_trap} -> \{r.trap_pass})",
+            )
+          } else if r.trap_pass > b_trap {
+            improvements.push(
+              "[\{rep.target}] \{r.mod_id}: trap_pass improved (\{b_trap} -> \{r.trap_pass})",
+            )
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  Ok((regressions, improvements))
+}
+
+///|
 fn main {
   let raw_args = @env.args()
   let cli_args : Array[String] = []
@@ -981,6 +1559,7 @@ fn main {
       json_entries.push((wast_name, subdir, @common.path_join(subdir, fname)))
     }
   }
+  json_entries.sort_by(fn(a, b) { a.0.compare(b.0) })
 
   let tasks : Array[ModuleTask] = []
   let neg_malformed : Array[String] = []
@@ -1080,60 +1659,70 @@ fn main {
   }
 
   println(
-    "Running \{tasks.length()} module blocks across \{json_entries.length()} .wast files (target=\{args.target}, jobs=\{args.jobs})...",
+    "Running \{tasks.length()} module blocks across \{json_entries.length()} .wast files (target=\{args.target}, jobs=\{args.jobs}, batch_size=\{args.batch_size})...",
   )
 
   let work_root = @sys.mkdtemp("w2m_spec_")
   let log_dir = @common.path_join(work_root, "_logs")
   let _ = @sys.mkdir_p(log_dir)
 
-  let results : Array[ModuleResult] = []
-  let pending : Array[PendingTestJob] = []
+  let static_results : Array[ModuleResult] = []
+  let prepared : Array[PreparedModule] = []
 
   for task in tasks {
-    let (res, job_opt) = prepare_module_job(task, work_root)
-    results.push(res)
-    match job_opt {
-      Some(j) => pending.push(j)
-      None => ()
+    let (res, prep_opt) = prepare_module(task, args.external_data_threshold)
+    match prep_opt {
+      Some(p) => prepared.push(p)
+      None => static_results.push(res)
     }
   }
 
-  // Run `moon test --target <target>` in parallel using spawn_cmd / wait_any
-  let active : Map[Int64, RunningJob] = Map([])
-  let mut next_idx = 0
-  while next_idx < pending.length() || active.length() > 0 {
-    while next_idx < pending.length() && active.length() < args.jobs {
-      let job = pending[next_idx]
-      let jid = next_idx
-      next_idx += 1
-      let out_log = @common.path_join(log_dir, "job_\{jid}.out")
-      let err_log = @common.path_join(log_dir, "job_\{jid}.err")
-      let pid = @sys.spawn_cmd(
-        ["moon", "test", "--target", args.target],
-        job.out_dir,
-        out_log,
-        err_log,
-      )
-      if pid <= 0L {
-        job.res.compile_ok = false
-        job.res.error = Some("failed to spawn moon test")
-        job.res.ret_fail = job.res.ret_total - job.res.ret_skip
-        let _ = @sys.remove_dir_all(job.out_dir)
-      } else {
-        active[pid] = { job, out_log, err_log, }
-      }
+  // Group prepared modules into batches sharing a single moon.mod
+  let batches : Array[BatchJob] = []
+  let mut bi = 0
+  let mut b_idx = 0
+  while bi < prepared.length() {
+    let chunk : Array[PreparedModule] = []
+    let mut k = 0
+    while k < args.batch_size && bi < prepared.length() {
+      chunk.push(prepared[bi])
+      bi += 1
+      k += 1
     }
-    if active.length() > 0 {
-      let (pid, _) = @sys.wait_any()
-      match active.get(pid) {
-        Some(rjob) => {
-          active.remove(pid)
-          finish_job(rjob)
-        }
-        None => ()
-      }
-    }
+    batches.push(
+      materialize_batch(
+        work_root,
+        b_idx,
+        chunk,
+        args.external_data_threshold,
+        false,
+      ),
+    )
+    b_idx += 1
+  }
+
+  let targets : Array[String] = if args.target == "both" {
+    ["js", "native"]
+  } else {
+    [args.target]
+  }
+
+  let reports : Array[(TargetReport, TargetStats)] = []
+  let raw_reports : Array[TargetReport] = []
+  for tgt in targets {
+    let rep = run_batches_for_target(
+      tgt,
+      batches,
+      static_results,
+      work_root,
+      log_dir,
+      args.jobs,
+      args.external_data_threshold,
+    )
+    let st = aggregate_report(rep)
+    print_target_summary(rep, st)
+    reports.push((rep, st))
+    raw_reports.push(rep)
   }
 
   let mut neg_m_pass = 0
@@ -1147,91 +1736,9 @@ fn main {
     neg_m_fail = mf
     neg_i_pass = ip
     neg_i_fail = inf
-  }
-
-  let _ = @sys.remove_dir_all(work_root)
-  let elapsed_ms = @sys.now_ms() - t0
-
-  // Aggregate totals
-  let mut mods_total = 0
-  let mut mods_skipped = 0
-  let mut mods_transpile_ok = 0
-  let mut mods_compile_ok = 0
-  let mut ret_total = 0
-  let mut ret_pass = 0
-  let mut ret_skip = 0
-  let mut trap_total = 0
-  let mut trap_pass = 0
-  let mut trap_skip = 0
-  let error_counts : Map[String, Int32] = Map([])
-
-  for r in results {
-    mods_total += 1
-    if r.skipped_reason is Some(_) {
-      mods_skipped += 1
-    }
-    if r.transpile_ok {
-      mods_transpile_ok += 1
-    }
-    if r.compile_ok {
-      mods_compile_ok += 1
-    }
-    ret_total += r.ret_total
-    ret_pass += r.ret_pass
-    ret_skip += r.ret_skip
-    trap_total += r.trap_total
-    trap_pass += r.trap_pass
-    trap_skip += r.trap_skip
-    match r.error {
-      Some(err) => {
-        let prev = match error_counts.get(err) {
-          Some(c) => c
-          None => 0
-        }
-        error_counts[err] = prev + 1
-      }
-      None => ()
-    }
-  }
-
-  let runnable = mods_total - mods_skipped
-  let active_ret = ret_total - ret_skip
-  let active_trap = trap_total - trap_skip
-  let active_all = active_ret + active_trap
-  let pass_all = ret_pass + trap_pass
-
-  println("")
-  println("=== SUMMARY ===")
-  println("Elapsed: \{@common.format_elapsed_ms(elapsed_ms)}")
-  println(
-    "Modules: \{mods_total} total, \{mods_skipped} skipped (linking/imports), \{runnable} runnable",
-  )
-  if runnable > 0 {
-    println(
-      "  Transpile OK: \{mods_transpile_ok}/\{runnable} (\{format_pct(mods_transpile_ok, runnable)})",
-    )
-    println(
-      "  Compile OK:   \{mods_compile_ok}/\{runnable} (\{format_pct(mods_compile_ok, runnable)})",
-    )
-  }
-  if active_ret > 0 {
-    println(
-      "assert_return: \{ret_pass}/\{active_ret} (\{format_pct(ret_pass, active_ret)}) [skipped: \{ret_skip}]",
-    )
-  }
-  if active_trap > 0 {
-    println(
-      "assert_trap:   \{trap_pass}/\{active_trap} (\{format_pct(trap_pass, active_trap)}) [skipped: \{trap_skip}]",
-    )
-  }
-  if active_all > 0 {
-    println(
-      "OVERALL EXEC:  \{pass_all}/\{active_all} (\{format_pct(pass_all, active_all)})",
-    )
-  }
-  if args.check_negative {
     let mt = neg_m_pass + neg_m_fail
     let it = neg_i_pass + neg_i_fail
+    println("")
     if mt > 0 {
       println(
         "assert_malformed (bin): \{neg_m_pass}/\{mt} (\{format_pct(neg_m_pass, mt)})",
@@ -1244,41 +1751,117 @@ fn main {
     }
   }
 
-  let err_list : Array[(String, Int32)] = []
-  error_counts.each(fn(k, v) { err_list.push((k, v)) })
-  err_list.sort_by(fn(a, b) { b.1.compare(a.1) })
-  println("")
-  println("Top module errors:")
-  let max_err = if err_list.length() < 15 { err_list.length() } else { 15 }
-  for i = 0; i < max_err; i = i + 1 {
-    let (err, cnt) = err_list[i]
-    println("  \{cnt}x  \{err}")
+  let _ = @sys.remove_dir_all(work_root)
+  let total_elapsed_ms = @sys.now_ms() - t0
+  if targets.length() > 1 {
+    println("")
+    println("Total elapsed: \{@common.format_elapsed_ms(total_elapsed_ms)}")
+  }
+
+  let mut exit_code = 0
+
+  if args.target == "both" && raw_reports.length() == 2 {
+    let diffs = diff_target_reports(raw_reports[0], raw_reports[1])
+    println("")
+    if diffs.length() == 0 {
+      println("=== TARGET DIFF (js vs native): 0 divergences ===")
+    } else {
+      println(
+        "=== TARGET DIFF (js vs native): \{diffs.length()} divergence(s) ===",
+      )
+      for d in diffs {
+        println("  DIFF: \{d}")
+      }
+      if args.fail_on_target_diff {
+        exit_code = 1
+      }
+    }
+  }
+
+  if args.write_baseline.length() > 0 {
+    let doc = format_baseline_document(args.target, reports)
+    let _ = @sys.write_text(args.write_baseline, doc)
+    println("Wrote baseline to \{args.write_baseline}")
+  }
+
+  if args.baseline.length() > 0 {
+    if !@sys.is_file(args.baseline) {
+      println("error: baseline file not found: \{args.baseline}")
+      @env.exit(1)
+    }
+    let btext = @sys.read_text(args.baseline)
+    match check_baseline_ratchet(btext, raw_reports) {
+      Err(msg) => {
+        println("error: \{msg}")
+        exit_code = 1
+      }
+      Ok((regs, imps)) => {
+        println("")
+        if imps.length() > 0 {
+          println(
+            "=== BASELINE RATCHET: \{imps.length()} improvement(s) (update with --write-baseline) ===",
+          )
+          let max_i = if imps.length() < 10 { imps.length() } else { 10 }
+          for i = 0; i < max_i; i = i + 1 {
+            println("  + \{imps[i]}")
+          }
+        }
+        if regs.length() == 0 {
+          println("=== BASELINE RATCHET: OK (0 regressions) ===")
+        } else {
+          println(
+            "=== BASELINE RATCHET: FAILED (\{regs.length()} regression(s)) ===",
+          )
+          for r in regs {
+            println("  - \{r}")
+          }
+          exit_code = 1
+        }
+      }
+    }
   }
 
   if args.out_json.length() > 0 {
-    let sb = StringBuilder()
+    let (_, primary_st) = reports[0]
+    let active_ret = primary_st.ret_total - primary_st.ret_skip
+    let active_trap = primary_st.trap_total - primary_st.trap_skip
+    let sb = StringBuilder(capacity=8192)
     sb.write_string("{\n")
-    sb.write_string("  \"elapsed_ms\": \{elapsed_ms},\n")
-    sb.write_string("  \"mods_total\": \{mods_total},\n")
-    sb.write_string("  \"mods_skipped\": \{mods_skipped},\n")
-    sb.write_string("  \"transpile_ok\": \{mods_transpile_ok},\n")
-    sb.write_string("  \"compile_ok\": \{mods_compile_ok},\n")
-    sb.write_string("  \"ret_pass\": \{ret_pass},\n")
+    sb.write_string("  \"target\": \{escape_json_str(args.target)},\n")
+    sb.write_string("  \"elapsed_ms\": \{total_elapsed_ms},\n")
+    sb.write_string("  \"mods_total\": \{primary_st.mods_total},\n")
+    sb.write_string("  \"mods_skipped\": \{primary_st.mods_skipped},\n")
+    sb.write_string("  \"transpile_ok\": \{primary_st.mods_transpile_ok},\n")
+    sb.write_string("  \"compile_ok\": \{primary_st.mods_compile_ok},\n")
+    sb.write_string("  \"ret_pass\": \{primary_st.ret_pass},\n")
     sb.write_string("  \"ret_active\": \{active_ret},\n")
-    sb.write_string("  \"ret_skip\": \{ret_skip},\n")
-    sb.write_string("  \"trap_pass\": \{trap_pass},\n")
+    sb.write_string("  \"ret_skip\": \{primary_st.ret_skip},\n")
+    sb.write_string("  \"trap_pass\": \{primary_st.trap_pass},\n")
     sb.write_string("  \"trap_active\": \{active_trap},\n")
-    sb.write_string("  \"trap_skip\": \{trap_skip},\n")
+    sb.write_string("  \"trap_skip\": \{primary_st.trap_skip},\n")
     sb.write_string("  \"errors\": [\n")
-    for i = 0; i < err_list.length(); i = i + 1 {
-      let (err, cnt) = err_list[i]
-      let comma = if i + 1 < err_list.length() { "," } else { "" }
+    for i = 0; i < primary_st.errors.length(); i = i + 1 {
+      let (err, cnt) = primary_st.errors[i]
+      let comma = if i + 1 < primary_st.errors.length() { "," } else { "" }
       sb.write_string(
         "    {\"error\": \{escape_json_str(err)}, \"count\": \{cnt}}\{comma}\n",
       )
     }
-    sb.write_string("  ]\n")
+    sb.write_string("  ],\n")
+    sb.write_string("  \"targets\": {\n")
+    for i = 0; i < reports.length(); i = i + 1 {
+      let (rep, st) = reports[i]
+      let comma = if i + 1 < reports.length() { "," } else { "" }
+      sb.write_string("    \{escape_json_str(rep.target)}:\n")
+      sb.write_string(format_target_baseline_json(rep, st))
+      sb.write_string("\{comma}\n")
+    }
+    sb.write_string("  }\n")
     sb.write_string("}\n")
     let _ = @sys.write_text(args.out_json, sb.to_string())
+  }
+
+  if exit_code != 0 {
+    @env.exit(exit_code)
   }
 }
