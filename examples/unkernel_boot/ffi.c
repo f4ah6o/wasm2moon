@@ -10,6 +10,70 @@
 #include "moonbit.h"
 
 // ============================================================================
+// Embedded Binary Blobs (Single-Binary Linux Support)
+//
+// Weak defaults return NULL/0 so standard builds without embedded blobs
+// transparently fall back to reading external files from disk.
+// `tools/build_split_native.py --single-binary / --embed-*` links strong
+// overrides backed by `.incbin` sections so the executable can boot standalone.
+// ============================================================================
+
+#if defined(__GNUC__) || defined(__clang__)
+#define W2M_WEAK __attribute__((weak))
+#else
+#define W2M_WEAK
+#endif
+
+W2M_WEAK const uint8_t *w2m_embed_data_ptr(size_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
+
+W2M_WEAK const uint8_t *w2m_embed_initrd_ptr(size_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
+
+W2M_WEAK const uint8_t *w2m_embed_disk_ptr(size_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
+
+W2M_WEAK const uint8_t *w2m_embed_data_img_ptr(size_t *out_len) {
+  if (out_len) *out_len = 0;
+  return NULL;
+}
+
+static moonbit_bytes_t boot_make_embedded_bytes(
+  const uint8_t *(*getter)(size_t *)
+) {
+  size_t len = 0;
+  const uint8_t *ptr = getter(&len);
+  if (!ptr || len == 0 || len > (size_t)INT32_MAX) {
+    return moonbit_make_bytes(0, 0);
+  }
+  moonbit_bytes_t buf = moonbit_make_bytes((int32_t)len, 0);
+  memcpy(buf, ptr, len);
+  return buf;
+}
+
+moonbit_bytes_t boot_embedded_data(void) {
+  return boot_make_embedded_bytes(w2m_embed_data_ptr);
+}
+
+moonbit_bytes_t boot_embedded_initrd(void) {
+  return boot_make_embedded_bytes(w2m_embed_initrd_ptr);
+}
+
+moonbit_bytes_t boot_embedded_disk(void) {
+  return boot_make_embedded_bytes(w2m_embed_disk_ptr);
+}
+
+moonbit_bytes_t boot_embedded_data_img(void) {
+  return boot_make_embedded_bytes(w2m_embed_data_img_ptr);
+}
+
+// ============================================================================
 // File I/O, Console, Clock, Persistent Block Device I/O
 // ============================================================================
 
