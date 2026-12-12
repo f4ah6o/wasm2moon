@@ -6,15 +6,21 @@ package "f4ah6o/wasm2moon/tools/spec_runner"
 // Errors
 
 // Types and methods
+type BatchJob
+
 type ModuleResult
 
 type ModuleTask
 
-type PendingTestJob
+type PreparedModule
 
 type RunnerArgs
 
-type RunningJob
+type RunningBatchJob
+
+type TargetReport
+
+type TargetStats
 
 // Type aliases
 
