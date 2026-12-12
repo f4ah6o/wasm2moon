@@ -106,3 +106,75 @@ test "check_baseline_ratchet flags regressions and reports improvements" {
     Err(e) => fail("unexpected error: \{e}")
   }
 }
+
+///|
+test "parse_args supports --strict-f32-snan flag" {
+  match parse_args([]) {
+    Ok(a) => assert_eq(a.strict_f32_snan, false)
+    Err(msg) => fail("unexpected error: \{msg}")
+  }
+  match parse_args(["--strict-f32-snan"]) {
+    Ok(a) => assert_eq(a.strict_f32_snan, true)
+    Err(msg) => fail("unexpected error: \{msg}")
+  }
+}
+
+///|
+test "is_f32_snan classifies binary32 signaling NaNs accurately" {
+  assert_eq(is_f32_snan(0x7FA00000), true) // +nan:0x200000
+  assert_eq(is_f32_snan(-6291456), true) // -nan:0x200000 (0xFFA00000)
+  assert_eq(is_f32_snan(0x7F820304), true) // +nan:0x20304
+  assert_eq(is_f32_snan(0x7FC00000), false) // canonical qNaN
+  assert_eq(is_f32_snan(-4194304), false) // -qNaN (0xFFC00000)
+  assert_eq(is_f32_snan(0x7F800000), false) // +inf
+  assert_eq(is_f32_snan(-8388608), false) // -inf (0xFF800000)
+  assert_eq(is_f32_snan(0x3F800000), false) // 1.0f
+}
+
+///|
+test "fmt_check handles host f32 sNaN quieting only for sNaN and respects strict mode" {
+  let f32_snan = Json::object({
+    "type": Json::string("f32"),
+    "value": Json::string("2141192192"), // 0x7FA00000
+  })
+  let f32_qnan = Json::object({
+    "type": Json::string("f32"),
+    "value": Json::string("2143289344"), // 0x7FC00000
+  })
+  let i32_snan = Json::object({
+    "type": Json::string("i32"),
+    "value": Json::string("2141192192"), // 0x7FA00000
+  })
+
+  // Default mode: f32 sNaN allows host quieting (0x7FA00000 -> 0x7FE00000 = 2145386496)
+  match fmt_check("v", f32_snan, [], false) {
+    Some(chk) => {
+      assert_true(chk.contains("_host_quiets_f32_snan"))
+      assert_true(chk.contains("2145386496"))
+    }
+    None => fail("expected check")
+  }
+  // Strict mode: no quieting fallback
+  match fmt_check("v", f32_snan, [], true) {
+    Some(chk) => assert_eq(chk, "(v.reinterpret_as_int() == 2141192192)")
+    None => fail("expected check")
+  }
+  // qNaN: never uses quieting fallback
+  match fmt_check("v", f32_qnan, [], false) {
+    Some(chk) => assert_eq(chk, "(v.reinterpret_as_int() == 2143289344)")
+    None => fail("expected check")
+  }
+  // i32 expected with matching f32 sNaN arg (e.g., i32.reinterpret_f32)
+  match fmt_check("v", i32_snan, [f32_snan], false) {
+    Some(chk) => {
+      assert_true(chk.contains("_host_quiets_f32_snan"))
+      assert_true(chk.contains("2145386496"))
+    }
+    None => fail("expected check")
+  }
+  // i32 expected without matching f32 sNaN arg stays strictly bit-exact
+  match fmt_check("v", i32_snan, [], false) {
+    Some(chk) => assert_eq(chk, "(v == 2141192192)")
+    None => fail("expected check")
+  }
+}
