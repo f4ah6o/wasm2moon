@@ -35,7 +35,11 @@ clang --target=wasm32-wasi --sysroot=/usr \
 
 (cd "$REPO_ROOT" && moon build --target native cmd/main)
 "$REPO_ROOT/_build/native/debug/build/cmd/main/main.exe" \
-  "$WASM_OUT" "$OUT_DIR" --inline-data --mod-name quickjs_pure
+  "$WASM_OUT" "$OUT_DIR" \
+  --inline-data \
+  --mod-name quickjs_pure \
+  --override memcpy,memmove,memset \
+  --drop-overridden
 
 cp -r "$SCRIPT_DIR/quickjs" "$OUT_DIR/" && mv "$OUT_DIR/quickjs/moon.pkg.template" "$OUT_DIR/quickjs/moon.pkg"
 (cd "$OUT_DIR" && moon check --deny-warn && moon test -p quickjs_pure/quickjs --target all)
