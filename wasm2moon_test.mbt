@@ -409,3 +409,51 @@ test "snapshot and restore APIs are emitted in rt and boot" {
   assert_true(boot_mod.contains("pub fn Module::snapshot("))
   assert_true(boot_mod.contains("pub fn Module::restore("))
 }
+
+///|
+test "spec compliance: keyword escaping, mem_addr, table_maxs, drop eval, f32_convert_i64_s" {
+  // type 0: (i32, i32) -> (i32), type 1: (i64) -> (f32)
+  let type_sec = [2, 0x60, 2, 0x7F, 0x7F, 1, 0x7F, 0x60, 1, 0x7E, 1, 0x7D]
+  let func_sec = [2, 0, 1]
+  // 1 funcref table with min=1, max=4
+  let table_sec = [1, 0x70, 0x01, 1, 4]
+  let mem_sec = [1, 0x00, 1]
+  // exports: "and" -> func 0, "_" -> func 1
+  let export_sec = [
+    2, 3, 0x61, 0x6E, 0x64, 0x00, 0, // "and"
+     1, 0x5F, 0x00, 1, // "_"
+  ]
+  // func 0: drop (i32.div_s p0 p1); i32.load offset=4 (p0)
+  let f0 = [0, 0x20, 0, 0x20, 1, 0x6D, 0x1A, 0x20, 0, 0x28, 2, 4, 0x0B]
+  // func 1: f32.convert_i64_s(p0)
+  let f1 = [0, 0x20, 0, 0xB4, 0x0B]
+  let code_sec : Array[Int32] = [2]
+  for body in [f0, f1] {
+    code_sec.push(body.length())
+    for b in body {
+      code_sec.push(b)
+    }
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (4, table_sec),
+    (5, mem_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/spec_fixes"),
+  )
+  let boot_mod = find_file(out.files, "boot/module.mbt").unwrap()
+  assert_true(boot_mod.contains("pub fn Module::w_and("))
+  assert_true(boot_mod.contains("pub fn Module::w__("))
+  let funcs = find_file(out.files, "chunk_000/funcs.mbt").unwrap()
+  assert_true(funcs.contains("ignore(@rt.i32_div_s("))
+  assert_true(funcs.contains("@rt.mem_addr("))
+  assert_true(funcs.contains("@rt.f32_convert_i64_s("))
+  let rt_mbt = find_file(out.files, "rt/runtime.mbt").unwrap()
+  assert_true(rt_mbt.contains("table_maxs : FixedArray[Int]"))
+}
