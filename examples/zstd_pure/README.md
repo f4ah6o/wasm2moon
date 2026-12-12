@@ -7,7 +7,7 @@ Transpiles upstream `facebook/zstd` (`lib/common`, `lib/compress`, `lib/decompre
 Requires `clang`, `lld` (`wasm-ld`), `wasi-libc`, and `moon`.
 
 ```bash
-./examples/zstd_pure/build.sh /tmp/zstd_pure
+moon run tools/build_example -- zstd /tmp/zstd_pure
 ```
 
 ## API

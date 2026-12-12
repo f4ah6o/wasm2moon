@@ -1,0 +1,131 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/tools/common"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn embed_spec_for(String) -> (String, String)?
+
+pub fn escape_asm_string(String) -> String
+
+pub fn extract_cpio_entry(Bytes, Array[String]) -> Bytes?
+
+pub fn extract_param_names(String) -> Array[String]
+
+pub fn format_elapsed_ms(Int64) -> String
+
+pub fn format_int64_commas(Int64) -> String
+
+pub fn gen_boot_split_externs(Array[ChunkFunc]) -> String
+
+pub fn gen_boot_split_pkg(String) -> String
+
+pub fn gen_cmd_boot_pkg(String) -> String
+
+pub fn gen_embedded_blobs_asm(Array[EmbedBlob]) -> String
+
+pub fn gen_embedded_blobs_c(Array[EmbedBlob]) -> String
+
+pub fn gen_panic_stub_c() -> String
+
+pub fn gen_register_js(String, Array[String]) -> (String, Int32)
+
+pub fn is_gzip(Bytes) -> Bool
+
+pub fn join_strings(Array[String], String) -> String
+
+pub fn normalize_path(String) -> String
+
+pub fn parse_chunk_funcs(String) -> Array[ChunkFunc]
+
+pub fn parse_example_build_args(Array[String]) -> Result[ExampleBuildArgs, String]
+
+pub fn parse_int_or(String, Int32) -> Int32
+
+pub fn parse_js_build_args(Array[String]) -> Result[JsBuildArgs, String]
+
+pub fn parse_kwroot_args(Array[String]) -> Result[KwrootArgs, String]
+
+pub fn parse_mod_name(String) -> String?
+
+pub fn parse_native_build_args(Array[String]) -> Result[NativeBuildArgs, String]
+
+pub fn path_basename(String) -> String
+
+pub fn path_dirname(String) -> String
+
+pub fn path_join(String, String) -> String
+
+pub fn rewrite_register_mbt(String, Map[String, ChunkFunc]) -> String
+
+pub fn slice_chars(Array[Char], Int32, Int32) -> String
+
+pub fn split_lines(String) -> Array[String]
+
+pub fn str_to_utf8(String) -> Bytes
+
+pub fn tail_string(String, Int32) -> String
+
+pub fn trim_ascii(String) -> String
+
+pub fn utf8_to_str(Bytes) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ChunkFunc {
+  name : String
+  params : String
+  ret_type : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EmbedBlob {
+  key : String
+  getter_sym : String
+  blob_sym : String
+  abs_path : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ExampleBuildArgs {
+  example : String
+  out_dir : String?
+  show_help : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JsBuildArgs {
+  project_dir : String
+  output_dir : String?
+  show_help : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct KwrootArgs {
+  initrd : String
+  out_dir : String
+  root_mb : Int32
+  data_mb : Int32
+  show_help : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct NativeBuildArgs {
+  project_dir : String
+  output_exe : String?
+  single_binary : Bool
+  embed_data : String?
+  embed_initrd : String?
+  embed_disk : String?
+  embed_data_img : String?
+  is_static : Bool
+  show_help : Bool
+}
+
+// Type aliases
+
+// Traits

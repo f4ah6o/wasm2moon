@@ -1,0 +1,10 @@
+import {
+  "f4ah6o/wasm2moon/tools/common" @common,
+  "moonbitlang/core/env",
+}
+
+supported_targets = "native"
+
+options(
+  "native-stub": [ "ffi.c" ],
+)

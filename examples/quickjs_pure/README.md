@@ -11,7 +11,7 @@ Transpiles upstream `bellard/quickjs` (`quickjs.c`, `libregexp.c`, `libunicode.c
 Requires `clang`, `lld` (`wasm-ld`), `wasi-libc`, and `moon`.
 
 ```bash
-./examples/quickjs_pure/build.sh /tmp/quickjs_pure
+moon run tools/build_example -- quickjs /tmp/quickjs_pure
 ```
 
 ## API

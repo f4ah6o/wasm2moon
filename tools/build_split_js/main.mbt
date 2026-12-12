@@ -1,0 +1,246 @@
+///|
+fn print_usage() -> Unit {
+  println(
+    "Usage: moon run tools/build_split_js -- <generated_project_dir> [output_dir]",
+  )
+}
+
+///|
+struct JsChunkJob {
+  cname : String
+  chunk_core : String
+  mjs_path : String
+  export_arg : String
+  num_funcs : Int32
+}
+
+///|
+struct ActiveJsProc {
+  job : JsChunkJob
+  out_log : String
+  err_log : String
+  cmd_preview : String
+}
+
+///|
+fn main {
+  let raw_args = @env.args()
+  let cli_args : Array[String] = []
+  for i = 1; i < raw_args.length(); i = i + 1 {
+    cli_args.push(raw_args[i])
+  }
+  let args = match @common.parse_js_build_args(cli_args) {
+    Ok(v) => v
+    Err(msg) => {
+      println(msg)
+      print_usage()
+      @env.exit(1)
+    }
+  }
+  if args.show_help {
+    print_usage()
+    return
+  }
+
+  let mhome = @sys.moon_home()
+  let moonc = @common.path_join(mhome, "bin/moonc")
+
+  let proj_dir = @sys.abs_path(args.project_dir)
+  let split_dir = match args.output_dir {
+    Some(d) => @sys.abs_path(d)
+    None => @common.path_join(proj_dir, "_split_js")
+  }
+  let _ = @sys.mkdir_p(split_dir)
+
+  let moon_mod_path = @common.path_join(proj_dir, "moon.mod")
+  if !@sys.is_file(moon_mod_path) {
+    @sys.die("error: moon.mod not found in \{proj_dir}")
+  }
+  let mod_name = match @common.parse_mod_name(@sys.read_text(moon_mod_path)) {
+    Some(n) => n
+    None => @sys.die("error: could not parse module name from \{moon_mod_path}")
+  }
+
+  let chunks : Array[String] = []
+  for entry in @sys.list_dir(proj_dir) {
+    if entry.has_prefix("chunk_") &&
+      @sys.is_dir(@common.path_join(proj_dir, entry)) {
+      chunks.push(entry)
+    }
+  }
+  println(
+    "[split-js] Project: \{mod_name} (\{chunks.length()} chunks) -> \{split_dir}",
+  )
+
+  // Step 1: Build missing/stale JS .core files
+  let t0 = @sys.now_ms()
+  let rt_core = @common.path_join(proj_dir, "_build/js/debug/build/rt/rt.core")
+  let stale_pkgs : Array[String] = []
+  if !@sys.is_file(rt_core) {
+    stale_pkgs.push("rt")
+  }
+  for c in chunks {
+    let c_core = @common.path_join(
+      proj_dir,
+      "_build/js/debug/build/\{c}/\{c}.core",
+    )
+    let c_src = @common.path_join(proj_dir, "\{c}/funcs.mbt")
+    if !@sys.is_file(c_core) || @sys.file_mtime(c_core) < @sys.file_mtime(c_src) {
+      stale_pkgs.push(c)
+    }
+  }
+  if stale_pkgs.length() > 0 {
+    println(
+      "[split-js] Building \{stale_pkgs.length()} missing/stale JS .core files...",
+    )
+    let build_cmd : Array[String] = ["moon", "build", "--target", "js"]
+    for p in stale_pkgs {
+      build_cmd.push(p)
+    }
+    let _ = @sys.run_cmd_checked(build_cmd, proj_dir)
+  }
+
+  let core_deps = @sys.resolve_core_deps("js")
+
+  // Step 2: Compile every chunk independently to ESM .mjs in parallel
+  println(
+    "[split-js] Compiling \{chunks.length()} chunks independently to ESM .mjs ...",
+  )
+  let built_chunks : Array[String] = []
+  let mut total_funcs = 0
+  let pending : Array[JsChunkJob] = []
+  let mut done = 0
+
+  for c in chunks {
+    let funcs_path = @common.path_join(proj_dir, "\{c}/funcs.mbt")
+    let funcs = @common.parse_chunk_funcs(@sys.read_text(funcs_path))
+    if funcs.length() == 0 {
+      done += 1
+      continue
+    }
+    let chunk_core = @common.path_join(
+      proj_dir,
+      "_build/js/debug/build/\{c}/\{c}.core",
+    )
+    let mjs_path = @common.path_join(split_dir, "\{c}.mjs")
+    if @sys.is_file(mjs_path) &&
+      @sys.is_file(chunk_core) &&
+      @sys.file_mtime(mjs_path) >= @sys.file_mtime(chunk_core) {
+      built_chunks.push(c)
+      total_funcs += funcs.length()
+      done += 1
+      if done % 16 == 0 || done == chunks.length() {
+        let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
+        println("  compiled \{done}/\{chunks.length()} chunks (\{elapsed})")
+      }
+      continue
+    }
+    let exports : Array[String] = Array(capacity=funcs.length())
+    for f in funcs {
+      exports.push("\{f.name}:\{f.name}")
+    }
+    pending.push({
+      cname: c,
+      chunk_core,
+      mjs_path,
+      export_arg: @common.join_strings(exports, ","),
+      num_funcs: funcs.length(),
+    })
+  }
+
+  let cpus = @sys.cpu_count()
+  let workers = if cpus < 1 { 2 } else if cpus > 4 { 4 } else { cpus }
+  let active : Map[Int64, ActiveJsProc] = Map([])
+  let mut next_pending = 0
+  let log_dir = @sys.mkdtemp("w2m_split_js_")
+
+  while next_pending < pending.length() || active.length() > 0 {
+    while active.length() < workers && next_pending < pending.length() {
+      let job = pending[next_pending]
+      next_pending += 1
+      let out_log = @common.path_join(log_dir, "\{job.cname}.out")
+      let err_log = @common.path_join(log_dir, "\{job.cname}.err")
+      let cmd : Array[String] = [moonc, "link-core"]
+      for d in core_deps {
+        cmd.push(d)
+      }
+      cmd.push(rt_core)
+      cmd.push(job.chunk_core)
+      cmd.push("-main")
+      cmd.push("\{mod_name}/\{job.cname}")
+      cmd.push("-exported_functions")
+      cmd.push(job.export_arg)
+      cmd.push("-target")
+      cmd.push("js")
+      cmd.push("-js-format")
+      cmd.push("esm")
+      cmd.push("-o")
+      cmd.push(job.mjs_path)
+
+      let pid = @sys.spawn_cmd(cmd, "", out_log, err_log)
+      if pid <= 0L {
+        let _ = @sys.remove_dir_all(log_dir)
+        @sys.die("error: failed to spawn process for \{job.cname}")
+      }
+      active[pid] = {
+        job,
+        out_log,
+        err_log,
+        cmd_preview: @sys.format_cmd_preview(cmd),
+      }
+    }
+
+    if active.length() > 0 {
+      let (pid, code) = @sys.wait_any()
+      match active.get(pid) {
+        Some(proc) => {
+          active.remove(pid)
+          if code != 0 {
+            let out_s = @common.tail_string(@sys.read_text(proc.out_log), 1000)
+            let err_s = @common.tail_string(@sys.read_text(proc.err_log), 1500)
+            let _ = @sys.remove_dir_all(log_dir)
+            println("Command failed (\{code}): \{proc.cmd_preview}")
+            if out_s.length() > 0 {
+              println("STDOUT:\n\{out_s}")
+            }
+            if err_s.length() > 0 {
+              println("STDERR:\n\{err_s}")
+            }
+            @env.exit(1)
+          }
+          let _ = @sys.remove_file(proc.out_log)
+          let _ = @sys.remove_file(proc.err_log)
+          built_chunks.push(proc.job.cname)
+          total_funcs += proc.job.num_funcs
+          done += 1
+          if done % 16 == 0 || done == chunks.length() {
+            let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
+            println("  compiled \{done}/\{chunks.length()} chunks (\{elapsed})")
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  let _ = @sys.remove_dir_all(log_dir)
+  built_chunks.sort_by(fn(a, b) { a.compare(b) })
+
+  // Step 3: Generate zero-chunk ESM registerAll(rt) entrypoint
+  let reg_mbt_path = @common.path_join(proj_dir, "boot/register.mbt")
+  let elapsed = @common.format_elapsed_ms(@sys.now_ms() - t0)
+  if @sys.is_file(reg_mbt_path) {
+    let orig_reg = @sys.read_text(reg_mbt_path)
+    let (index_js, n_assigns) = @common.gen_register_js(orig_reg, built_chunks)
+    let index_path = @common.path_join(split_dir, "index.mjs")
+    if @sys.write_text(index_path, index_js) != 0 {
+      @sys.die("error: failed to write \{index_path}")
+    }
+    println(
+      "[split-js] SUCCESS! Generated \{built_chunks.length()} ESM chunks (\{total_funcs} funcs, \{n_assigns} registrations) in \{elapsed} -> \{index_path}",
+    )
+  } else {
+    println(
+      "[split-js] SUCCESS! Generated \{built_chunks.length()} ESM chunks (\{total_funcs} funcs) in \{elapsed}",
+    )
+  }
+}
