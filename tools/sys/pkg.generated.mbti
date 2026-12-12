@@ -1,0 +1,78 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/tools/sys"
+
+// Values
+pub fn abs_path(String) -> String
+
+pub fn chmod_exec(String) -> Int32
+
+pub fn copy_dir_recursive(String, String) -> Int32
+
+pub fn copy_file(String, String) -> Int32
+
+pub fn cpu_count() -> Int32
+
+pub fn create_symlink(String, String) -> Int32
+
+pub fn[T] die(String) -> T
+
+pub fn file_mtime(String) -> Int64
+
+pub fn file_size(String) -> Int64
+
+pub fn format_cmd_preview(Array[String]) -> String
+
+pub fn get_env_or(String, String) -> String
+
+pub fn is_dir(String) -> Bool
+
+pub fn is_file(String) -> Bool
+
+pub fn list_dir(String) -> Array[String]
+
+pub fn mkdir_p(String) -> Int32
+
+pub fn mkdtemp(String) -> String
+
+pub fn moon_home() -> String
+
+pub fn now_ms() -> Int64
+
+pub fn read_file(String) -> Bytes
+
+pub fn read_text(String) -> String
+
+pub fn remove_dir_all(String) -> Int32
+
+pub fn remove_file(String) -> Int32
+
+pub fn resolve_core_deps(String) -> Array[String]
+
+pub fn run_cmd(Array[String], String) -> CmdResult
+
+pub fn run_cmd_bytes(Array[String], String) -> (Int32, Bytes, String)
+
+pub fn run_cmd_checked(Array[String], String) -> CmdResult
+
+pub fn spawn_cmd(Array[String], String, String, String) -> Int64
+
+pub fn truncate_file(String, Int64) -> Int32
+
+pub fn wait_any() -> (Int64, Int32)
+
+pub fn write_file(String, Bytes) -> Int32
+
+pub fn write_text(String, String) -> Int32
+
+// Errors
+
+// Types and methods
+pub(all) struct CmdResult {
+  code : Int32
+  stdout : String
+  stderr : String
+}
+
+// Type aliases
+
+// Traits
