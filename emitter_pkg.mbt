@@ -50,8 +50,33 @@ fn emit_bytes_literal(b : Bytes) -> String {
 }
 
 ///|
+fn compute_snapshot_schema_hash(m : WasmModule, plan : ModulePlan) -> Int32 {
+  let mut h : UInt32 = 2166136261U
+  fn mix(v : Int32) -> Unit {
+    h = (h ^ v.reinterpret_as_uint()) * 16777619U
+  }
+  mix(plan.global_types.length())
+  for vt in plan.global_types {
+    let code = match vt {
+      I32 => 1
+      I64 => 2
+      F32 => 3
+      F64 => 4
+      FuncRef => 5
+      ExternRef => 6
+      V128 => 7
+    }
+    mix(code)
+  }
+  mix(plan.table_mins.length())
+  mix(m.datas.length())
+  mix(m.elems.length())
+  h.reinterpret_as_int()
+}
+
+///|
 fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
-  let sb = StringBuilder(capacity=4096)
+  let sb = StringBuilder(capacity=8192)
 
   // Host struct
   sb.write_string("///|\npub(all) struct Host {\n")
@@ -87,6 +112,39 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
           }
           sb.write_string(") { abort(\"unimplemented import: \{field}\") },\n")
         }
+        None => ()
+      }
+    }
+  }
+  sb.write_string("  }\n}\n\n")
+
+  // Overrides struct
+  sb.write_string("///|\npub(all) struct Overrides {\n")
+  let mut has_overrides = false
+  for fp in plan.funcs {
+    match fp.override_field {
+      Some(field) => {
+        has_overrides = true
+        let ft = plan.canonical_sigs[fp.sig_id]
+        let fty = fn_type_to_mbt(ft, "")
+        sb.write_string("  \{field} : (\{fty})?\n")
+      }
+      None => ()
+    }
+  }
+  if !has_overrides {
+    sb.write_string("  _unused : Int\n")
+  }
+  sb.write_string("}\n\n")
+
+  // Overrides::none
+  sb.write_string("///|\npub fn Overrides::none() -> Overrides {\n  {\n")
+  if !has_overrides {
+    sb.write_string("    _unused: 0,\n")
+  } else {
+    for fp in plan.funcs {
+      match fp.override_field {
+        Some(field) => sb.write_string("    \{field}: None,\n")
         None => ()
       }
     }
@@ -221,6 +279,370 @@ fn emit_rt_runtime(m : WasmModule, plan : ModulePlan) -> String {
     ),
   )
 
+  // Snapshot struct & Runtime::snapshot / Runtime::restore / Snapshot serialization
+  let schema_hash = compute_snapshot_schema_hash(m, plan)
+  let mut has_64bit_global = false
+  for vt in plan.global_types {
+    match vt {
+      I64 | F64 => has_64bit_global = true
+      _ => ()
+    }
+  }
+
+  sb.write_string("///|\npub(all) struct Snapshot {\n")
+  sb.write_string("  mem_pages : Int\n")
+  sb.write_string("  mem_data : Bytes\n")
+  sb.write_string("  tables : FixedArray[FixedArray[Int]]\n")
+  sb.write_string("  data_segs : FixedArray[Bytes]\n")
+  sb.write_string("  elem_segs : FixedArray[FixedArray[Int]]\n")
+  for i = 0; i < plan.global_types.length(); i = i + 1 {
+    sb.write_string("  g_\{i} : \{valtype_to_mbt(plan.global_types[i])}\n")
+  }
+  sb.write_string("}\n\n")
+
+  sb.write_string(
+    (
+      #|///|
+      #|fn clone_int_arrays(src : FixedArray[FixedArray[Int]]) -> FixedArray[FixedArray[Int]] {
+      #|  let out : FixedArray[FixedArray[Int]] = FixedArray::make(src.length(), [])
+      #|  for i = 0; i < src.length(); i = i + 1 {
+      #|    let row = src[i]
+      #|    let copy = FixedArray::make(row.length(), 0)
+      #|    for j = 0; j < row.length(); j = j + 1 {
+      #|      copy[j] = row[j]
+      #|    }
+      #|    out[i] = copy
+      #|  }
+      #|  out
+      #|}
+      #|
+      #|///|
+      #|fn clone_bytes_array(src : FixedArray[Bytes]) -> FixedArray[Bytes] {
+      #|  let out : FixedArray[Bytes] = FixedArray::make(src.length(), b"")
+      #|  for i = 0; i < src.length(); i = i + 1 {
+      #|    out[i] = src[i]
+      #|  }
+      #|  out
+      #|}
+      #|
+    ),
+  )
+
+  sb.write_string(
+    "///|\npub fn Runtime::snapshot(self : Runtime) -> Snapshot {\n",
+  )
+  sb.write_string("  {\n")
+  sb.write_string("    mem_pages: self.mem.pages,\n")
+  sb.write_string("    mem_data: Bytes::from_array(self.mem.data),\n")
+  sb.write_string("    tables: clone_int_arrays(self.tables),\n")
+  sb.write_string("    data_segs: clone_bytes_array(self.data_segs),\n")
+  sb.write_string("    elem_segs: clone_int_arrays(self.elem_segs),\n")
+  for i = 0; i < plan.global_types.length(); i = i + 1 {
+    sb.write_string("    g_\{i}: self.g_\{i},\n")
+  }
+  sb.write_string("  }\n}\n\n")
+
+  sb.write_string(
+    "///|\npub fn Runtime::restore(self : Runtime, snap : Snapshot) -> Unit {\n",
+  )
+  sb.write_string("  let n = snap.mem_data.length()\n")
+  sb.write_string("  if self.mem.data.length() != n {\n")
+  sb.write_string("    self.mem.data = FixedArray::make(n, b'\\x00')\n")
+  sb.write_string("  }\n")
+  sb.write_string("  for i = 0; i < n; i = i + 1 {\n")
+  sb.write_string("    self.mem.data[i] = snap.mem_data[i]\n")
+  sb.write_string("  }\n")
+  sb.write_string("  self.mem.pages = snap.mem_pages\n")
+  sb.write_string(
+    "  let nt = if self.tables.length() < snap.tables.length() { self.tables.length() } else { snap.tables.length() }\n",
+  )
+  sb.write_string("  for i = 0; i < nt; i = i + 1 {\n")
+  sb.write_string("    let row = snap.tables[i]\n")
+  sb.write_string("    let copy = FixedArray::make(row.length(), 0)\n")
+  sb.write_string(
+    "    for j = 0; j < row.length(); j = j + 1 { copy[j] = row[j] }\n",
+  )
+  sb.write_string("    self.tables[i] = copy\n")
+  sb.write_string("  }\n")
+  sb.write_string(
+    "  let nd = if self.data_segs.length() < snap.data_segs.length() { self.data_segs.length() } else { snap.data_segs.length() }\n",
+  )
+  sb.write_string("  for i = 0; i < nd; i = i + 1 {\n")
+  sb.write_string("    self.data_segs[i] = snap.data_segs[i]\n")
+  sb.write_string("  }\n")
+  sb.write_string(
+    "  let ne = if self.elem_segs.length() < snap.elem_segs.length() { self.elem_segs.length() } else { snap.elem_segs.length() }\n",
+  )
+  sb.write_string("  for i = 0; i < ne; i = i + 1 {\n")
+  sb.write_string("    let row = snap.elem_segs[i]\n")
+  sb.write_string("    let copy = FixedArray::make(row.length(), 0)\n")
+  sb.write_string(
+    "    for j = 0; j < row.length(); j = j + 1 { copy[j] = row[j] }\n",
+  )
+  sb.write_string("    self.elem_segs[i] = copy\n")
+  sb.write_string("  }\n")
+  for i = 0; i < plan.global_types.length(); i = i + 1 {
+    sb.write_string("  self.g_\{i} = snap.g_\{i}\n")
+  }
+  sb.write_string("}\n\n")
+
+  // Binary serialization helpers (sparse 4 KiB pages)
+  sb.write_string(
+    (
+      #|///|
+      #|fn snap_push_i32(out : Array[Byte], v : Int) -> Unit {
+      #|  out.push((v & 0xFF).to_byte())
+      #|  out.push(((v >> 8) & 0xFF).to_byte())
+      #|  out.push(((v >> 16) & 0xFF).to_byte())
+      #|  out.push(((v >> 24) & 0xFF).to_byte())
+      #|}
+      #|
+      #|///|
+      #|fn snap_read_i32(raw : Bytes, pos : Ref[Int]) -> Int? {
+      #|  let p = pos.val
+      #|  if p + 4 > raw.length() {
+      #|    return None
+      #|  }
+      #|  let v = raw[p].to_int() |
+      #|    (raw[p + 1].to_int() << 8) |
+      #|    (raw[p + 2].to_int() << 16) |
+      #|    (raw[p + 3].to_int() << 24)
+      #|  pos.val = p + 4
+      #|  Some(v)
+      #|}
+      #|
+    ),
+  )
+  if has_64bit_global {
+    sb.write_string(
+      (
+        #|///|
+        #|fn snap_push_i64(out : Array[Byte], v : Int64) -> Unit {
+        #|  snap_push_i32(out, v.to_int())
+        #|  snap_push_i32(out, (v >> 32).to_int())
+        #|}
+        #|
+        #|///|
+        #|fn snap_read_i64(raw : Bytes, pos : Ref[Int]) -> Int64? {
+        #|  match snap_read_i32(raw, pos) {
+        #|    None => None
+        #|    Some(lo) =>
+        #|      match snap_read_i32(raw, pos) {
+        #|        None => None
+        #|        Some(hi) => {
+        #|          let u = lo.reinterpret_as_uint().to_uint64().reinterpret_as_int64()
+        #|          Some(u | (hi.to_int64() << 32))
+        #|        }
+        #|      }
+        #|  }
+        #|}
+        #|
+      ),
+    )
+  }
+
+  sb.write_string(
+    "///|\npub fn Snapshot::to_bytes(self : Snapshot) -> Bytes {\n",
+  )
+  sb.write_string("  let out : Array[Byte] = Array(capacity=256)\n")
+  sb.write_string("  // Magic \"W2MS\", version 1, schema hash\n")
+  sb.write_string("  out.push(b'\\x57')\n")
+  sb.write_string("  out.push(b'\\x32')\n")
+  sb.write_string("  out.push(b'\\x4D')\n")
+  sb.write_string("  out.push(b'\\x53')\n")
+  sb.write_string("  snap_push_i32(out, 1)\n")
+  sb.write_string("  snap_push_i32(out, \{schema_hash})\n")
+  sb.write_string("  snap_push_i32(out, self.mem_pages)\n")
+  sb.write_string("  let mem_len = self.mem_data.length()\n")
+  sb.write_string("  snap_push_i32(out, mem_len)\n")
+  sb.write_string("  let page_size = 4096\n")
+  sb.write_string("  let nz_pages : Array[Int] = []\n")
+  sb.write_string("  let num_chunks = (mem_len + page_size - 1) / page_size\n")
+  sb.write_string("  for c = 0; c < num_chunks; c = c + 1 {\n")
+  sb.write_string("    let base = c * page_size\n")
+  sb.write_string(
+    "    let end = if base + page_size < mem_len { base + page_size } else { mem_len }\n",
+  )
+  sb.write_string("    let mut nz = false\n")
+  sb.write_string("    for k = base; k < end; k = k + 1 {\n")
+  sb.write_string("      if self.mem_data[k] != b'\\x00' {\n")
+  sb.write_string("        nz = true\n")
+  sb.write_string("        break\n")
+  sb.write_string("      }\n")
+  sb.write_string("    }\n")
+  sb.write_string("    if nz { nz_pages.push(c) }\n")
+  sb.write_string("  }\n")
+  sb.write_string("  snap_push_i32(out, nz_pages.length())\n")
+  sb.write_string("  for c in nz_pages {\n")
+  sb.write_string("    let base = c * page_size\n")
+  sb.write_string(
+    "    let end = if base + page_size < mem_len { base + page_size } else { mem_len }\n",
+  )
+  sb.write_string("    snap_push_i32(out, c)\n")
+  sb.write_string("    snap_push_i32(out, end - base)\n")
+  sb.write_string("    for k = base; k < end; k = k + 1 {\n")
+  sb.write_string("      out.push(self.mem_data[k])\n")
+  sb.write_string("    }\n")
+  sb.write_string("  }\n")
+  sb.write_string("  snap_push_i32(out, self.tables.length())\n")
+  sb.write_string("  for tbl in self.tables {\n")
+  sb.write_string("    snap_push_i32(out, tbl.length())\n")
+  sb.write_string("    for v in tbl { snap_push_i32(out, v) }\n")
+  sb.write_string("  }\n")
+  sb.write_string("  snap_push_i32(out, self.data_segs.length())\n")
+  sb.write_string("  for seg in self.data_segs {\n")
+  sb.write_string("    snap_push_i32(out, seg.length())\n")
+  sb.write_string(
+    "    for k = 0; k < seg.length(); k = k + 1 { out.push(seg[k]) }\n",
+  )
+  sb.write_string("  }\n")
+  sb.write_string("  snap_push_i32(out, self.elem_segs.length())\n")
+  sb.write_string("  for seg in self.elem_segs {\n")
+  sb.write_string("    snap_push_i32(out, seg.length())\n")
+  sb.write_string("    for v in seg { snap_push_i32(out, v) }\n")
+  sb.write_string("  }\n")
+  for i = 0; i < plan.global_types.length(); i = i + 1 {
+    match plan.global_types[i] {
+      I32 | FuncRef | ExternRef | V128 =>
+        sb.write_string("  snap_push_i32(out, self.g_\{i})\n")
+      I64 => sb.write_string("  snap_push_i64(out, self.g_\{i})\n")
+      F32 =>
+        sb.write_string(
+          "  snap_push_i32(out, self.g_\{i}.reinterpret_as_int())\n",
+        )
+      F64 =>
+        sb.write_string(
+          "  snap_push_i64(out, self.g_\{i}.reinterpret_as_int64())\n",
+        )
+    }
+  }
+  sb.write_string("  Bytes::from_array(out)\n}\n\n")
+
+  sb.write_string(
+    "///|\npub fn Snapshot::from_bytes(raw : Bytes) -> Snapshot? {\n",
+  )
+  sb.write_string("  if raw.length() < 12 {\n    return None\n  }\n")
+  sb.write_string(
+    "  if raw[0] != b'\\x57' || raw[1] != b'\\x32' || raw[2] != b'\\x4D' || raw[3] != b'\\x53' {\n    return None\n  }\n",
+  )
+  sb.write_string("  let pos : Ref[Int] = Ref(4)\n")
+  sb.write_string(
+    "  match snap_read_i32(raw, pos) {\n    Some(1) => ()\n    _ => return None\n  }\n",
+  )
+  sb.write_string(
+    "  match snap_read_i32(raw, pos) {\n    Some(h) => if h != \{schema_hash} { return None }\n    None => return None\n  }\n",
+  )
+  sb.write_string(
+    "  let mem_pages = match snap_read_i32(raw, pos) {\n    Some(v) => v\n    None => return None\n  }\n",
+  )
+  sb.write_string(
+    "  let mem_len = match snap_read_i32(raw, pos) {\n    Some(v) => if v >= 0 { v } else { return None }\n    None => return None\n  }\n",
+  )
+  sb.write_string(
+    "  let nz_count = match snap_read_i32(raw, pos) {\n    Some(v) => if v >= 0 { v } else { return None }\n    None => return None\n  }\n",
+  )
+  sb.write_string("  let mem_buf = FixedArray::make(mem_len, b'\\x00')\n")
+  sb.write_string("  let page_size = 4096\n")
+  sb.write_string("  for _i = 0; _i < nz_count; _i = _i + 1 {\n")
+  sb.write_string(
+    "    let c = match snap_read_i32(raw, pos) {\n      Some(v) => v\n      None => return None\n    }\n",
+  )
+  sb.write_string(
+    "    let clen = match snap_read_i32(raw, pos) {\n      Some(v) => v\n      None => return None\n    }\n",
+  )
+  sb.write_string("    let base = c * page_size\n")
+  sb.write_string(
+    "    if c < 0 || clen < 0 || base + clen > mem_len || pos.val + clen > raw.length() {\n      return None\n    }\n",
+  )
+  sb.write_string("    for k = 0; k < clen; k = k + 1 {\n")
+  sb.write_string("      mem_buf[base + k] = raw[pos.val + k]\n")
+  sb.write_string("    }\n")
+  sb.write_string("    pos.val = pos.val + clen\n")
+  sb.write_string("  }\n")
+  sb.write_string(
+    "  let nt = match snap_read_i32(raw, pos) {\n    Some(v) => if v == \{plan.table_mins.length()} { v } else { return None }\n    None => return None\n  }\n",
+  )
+  sb.write_string(
+    "  let tables : FixedArray[FixedArray[Int]] = FixedArray::make(nt, [])\n",
+  )
+  sb.write_string("  for i = 0; i < nt; i = i + 1 {\n")
+  sb.write_string(
+    "    let len = match snap_read_i32(raw, pos) {\n      Some(v) => if v >= 0 { v } else { return None }\n      None => return None\n    }\n",
+  )
+  sb.write_string("    let row = FixedArray::make(len, 0)\n")
+  sb.write_string("    for j = 0; j < len; j = j + 1 {\n")
+  sb.write_string(
+    "      row[j] = match snap_read_i32(raw, pos) {\n        Some(v) => v\n        None => return None\n      }\n",
+  )
+  sb.write_string("    }\n")
+  sb.write_string("    tables[i] = row\n")
+  sb.write_string("  }\n")
+  sb.write_string(
+    "  let nd = match snap_read_i32(raw, pos) {\n    Some(v) => if v == \{m.datas.length()} { v } else { return None }\n    None => return None\n  }\n",
+  )
+  sb.write_string(
+    "  let data_segs : FixedArray[Bytes] = FixedArray::make(nd, b\"\")\n",
+  )
+  sb.write_string("  for i = 0; i < nd; i = i + 1 {\n")
+  sb.write_string(
+    "    let len = match snap_read_i32(raw, pos) {\n      Some(v) => if v >= 0 && pos.val + v <= raw.length() { v } else { return None }\n      None => return None\n    }\n",
+  )
+  sb.write_string("    let buf = FixedArray::make(len, b'\\x00')\n")
+  sb.write_string(
+    "    for k = 0; k < len; k = k + 1 { buf[k] = raw[pos.val + k] }\n",
+  )
+  sb.write_string("    pos.val = pos.val + len\n")
+  sb.write_string("    data_segs[i] = Bytes::from_array(buf)\n")
+  sb.write_string("  }\n")
+  sb.write_string(
+    "  let ne = match snap_read_i32(raw, pos) {\n    Some(v) => if v == \{m.elems.length()} { v } else { return None }\n    None => return None\n  }\n",
+  )
+  sb.write_string(
+    "  let elem_segs : FixedArray[FixedArray[Int]] = FixedArray::make(ne, [])\n",
+  )
+  sb.write_string("  for i = 0; i < ne; i = i + 1 {\n")
+  sb.write_string(
+    "    let len = match snap_read_i32(raw, pos) {\n      Some(v) => if v >= 0 { v } else { return None }\n      None => return None\n    }\n",
+  )
+  sb.write_string("    let row = FixedArray::make(len, 0)\n")
+  sb.write_string("    for j = 0; j < len; j = j + 1 {\n")
+  sb.write_string(
+    "      row[j] = match snap_read_i32(raw, pos) {\n        Some(v) => v\n        None => return None\n      }\n",
+  )
+  sb.write_string("    }\n")
+  sb.write_string("    elem_segs[i] = row\n")
+  sb.write_string("  }\n")
+  for i = 0; i < plan.global_types.length(); i = i + 1 {
+    match plan.global_types[i] {
+      I32 | FuncRef | ExternRef | V128 =>
+        sb.write_string(
+          "  let g_\{i} = match snap_read_i32(raw, pos) {\n    Some(v) => v\n    None => return None\n  }\n",
+        )
+      I64 =>
+        sb.write_string(
+          "  let g_\{i} = match snap_read_i64(raw, pos) {\n    Some(v) => v\n    None => return None\n  }\n",
+        )
+      F32 =>
+        sb.write_string(
+          "  let g_\{i} = match snap_read_i32(raw, pos) {\n    Some(v) => Float::reinterpret_from_int(v)\n    None => return None\n  }\n",
+        )
+      F64 =>
+        sb.write_string(
+          "  let g_\{i} = match snap_read_i64(raw, pos) {\n    Some(v) => v.reinterpret_as_double()\n    None => return None\n  }\n",
+        )
+    }
+  }
+  sb.write_string("  Some({\n")
+  sb.write_string("    mem_pages,\n")
+  sb.write_string("    mem_data: Bytes::from_array(mem_buf),\n")
+  sb.write_string("    tables,\n")
+  sb.write_string("    data_segs,\n")
+  sb.write_string("    elem_segs,\n")
+  for i = 0; i < plan.global_types.length(); i = i + 1 {
+    sb.write_string("    g_\{i},\n")
+  }
+  sb.write_string("  })\n}\n\n")
+
   sb.to_string()
 }
 
@@ -283,24 +705,65 @@ fn emit_boot_files(
           reg.write_string(
             "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = rt.host.\{field}\n",
           )
-        None => {
-          let cname = chunk_pkg_name(fp.chunk_id)
-          reg.write_string(
-            "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = @\{cname}.\{fp.mbt_name}\n",
-          )
-        }
+        None =>
+          if fp.chunk_id == -3 {
+            let ft = plan.canonical_sigs[fp.sig_id]
+            let label = match fp.override_field {
+              Some(f) => f
+              None => fp.mbt_name
+            }
+            reg.write_string(
+              "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = fn(_rt",
+            )
+            for p = 0; p < ft.params.length(); p = p + 1 {
+              reg.write_string(", _p\{p}")
+            }
+            reg.write_string(
+              ") { abort(\"unimplemented override: \{label}\") }\n",
+            )
+          } else {
+            let cname = chunk_pkg_name(fp.chunk_id)
+            reg.write_string(
+              "  rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = @\{cname}.\{fp.mbt_name}\n",
+            )
+          }
       }
     }
     reg.write_string("}\n\n")
   }
 
+  // apply_overrides
   reg.write_string(
-    "///|\nfn register_all(rt : @rt.Runtime, data_bin : Bytes) -> Unit {\n",
+    "///|\nfn apply_overrides(rt : @rt.Runtime, overrides : @rt.Overrides) -> Unit {\n",
+  )
+  let mut has_overrides = false
+  for fp in plan.funcs {
+    match fp.override_field {
+      Some(field) => {
+        has_overrides = true
+        reg.write_string("  match overrides.\{field} {\n")
+        reg.write_string(
+          "    Some(f) => rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}] = f\n",
+        )
+        reg.write_string("    None => ()\n")
+        reg.write_string("  }\n")
+      }
+      None => ()
+    }
+  }
+  if !has_overrides {
+    reg.write_string("  ignore(rt)\n  ignore(overrides)\n")
+  }
+  reg.write_string("}\n\n")
+
+  reg.write_string(
+    "///|\nfn register_all(rt : @rt.Runtime, data_bin : Bytes, overrides : @rt.Overrides) -> Unit {\n",
   )
   reg.write_string("  ignore(data_bin)\n")
   for b = 0; b < num_batches; b = b + 1 {
     reg.write_string("  register_funcs_\{b}(rt)\n")
   }
+  reg.write_string("  apply_overrides(rt, overrides)\n")
 
   // Initialize defined globals
   for i = 0; i < m.globals.length(); i = i + 1 {
@@ -394,11 +857,22 @@ fn emit_boot_files(
       #|///|
       #|pub fn Module::new(
       #|  host? : @rt.Host = @rt.Host::stub(),
+      #|  overrides? : @rt.Overrides = @rt.Overrides::none(),
       #|  data_bin? : Bytes = b"",
       #|) -> Module {
       #|  let rt = @rt.Runtime::new(host)
-      #|  register_all(rt, data_bin)
+      #|  register_all(rt, data_bin, overrides)
       #|  { rt, }
+      #|}
+      #|
+      #|///|
+      #|pub fn Module::snapshot(self : Module) -> @rt.Snapshot {
+      #|  self.rt.snapshot()
+      #|}
+      #|
+      #|///|
+      #|pub fn Module::restore(self : Module, snap : @rt.Snapshot) -> Unit {
+      #|  self.rt.restore(snap)
       #|}
       #|
     ),
@@ -406,6 +880,8 @@ fn emit_boot_files(
 
   let used_export_names : Map[String, Int32] = Map([])
   used_export_names["new"] = 1
+  used_export_names["snapshot"] = 1
+  used_export_names["restore"] = 1
   for exp in m.exports {
     let base = sanitize_ident(exp.name)
     let mname = match used_export_names.get(base) {
@@ -506,6 +982,7 @@ pub fn transpile(
       num_imports: plan.num_imported_funcs,
       num_defined_funcs: num_live,
       num_dropped_funcs: plan.num_dropped_funcs,
+      num_overridden_funcs: plan.num_overridden_funcs,
       num_chunks: plan.num_chunks,
       num_canonical_sigs: plan.canonical_sigs.length(),
       total_data_bytes: plan.total_data_bytes,

@@ -120,6 +120,8 @@ test "decode and transpile fib + memory + br_table + call_indirect + host import
     chunk_size: 1,
     external_data_threshold: 65536,
     enable_dce: true,
+    override_funcs: [],
+    drop_overridden_bodies: false,
   }
   let out = @wasm2moon.transpile(m, cfg)
   assert_eq(out.stats.num_chunks, 3)
@@ -288,6 +290,8 @@ test "external_data_threshold emits data.bin when exceeded" {
     chunk_size: 16,
     external_data_threshold: 8,
     enable_dce: true,
+    override_funcs: [],
+    drop_overridden_bodies: false,
   }
   let out_ext = @wasm2moon.transpile(m, cfg_ext)
   assert_true(out_ext.data_bin is Some(_))
@@ -298,7 +302,110 @@ test "external_data_threshold emits data.bin when exceeded" {
     chunk_size: 16,
     external_data_threshold: 64,
     enable_dce: true,
+    override_funcs: [],
+    drop_overridden_bodies: false,
   }
   let out_inl = @wasm2moon.transpile(m, cfg_inl)
   assert_true(out_inl.data_bin is None)
+}
+
+///|
+test "override_funcs routes intra-chunk calls via fn_sig and emits Overrides" {
+  // type 0: (i32) -> (i32)
+  // func 0 (helper, exported "helper"): returns x + 1
+  // func 1 (entry, exported "entry"): calls func 0(x) + 10
+  let type_sec = [1, 0x60, 1, 0x7F, 1, 0x7F]
+  let func_sec = [2, 0, 0]
+  let export_sec = [
+    2, 6, 0x68, 0x65, 0x6C, 0x70, 0x65, 0x72, 0x00, 0, // "helper" -> 0
+     5, 0x65, 0x6E, 0x74, 0x72, 0x79, 0x00, 1, // "entry" -> 1
+  ]
+  let f0 = [0, 0x20, 0, 0x41, 1, 0x6A, 0x0B]
+  let f1 = [0, 0x20, 0, 0x10, 0, 0x41, 10, 0x6A, 0x0B]
+  let code_sec : Array[Int32] = [2]
+  for body in [f0, f1] {
+    code_sec.push(body.length())
+    for b in body {
+      code_sec.push(b)
+    }
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+
+  // Keep original body
+  let cfg_keep : @wasm2moon.TranspileConfig = {
+    ..@wasm2moon.TranspileConfig::default("test/ov_keep"),
+    override_funcs: ["helper"],
+    drop_overridden_bodies: false,
+  }
+  let out_keep = @wasm2moon.transpile(m, cfg_keep)
+  assert_eq(out_keep.stats.num_overridden_funcs, 1)
+  assert_eq(out_keep.stats.num_defined_funcs, 2)
+  let rt_mbt = find_file(out_keep.files, "rt/runtime.mbt").unwrap()
+  assert_true(rt_mbt.contains("pub(all) struct Overrides"))
+  assert_true(rt_mbt.contains("helper : ((Runtime, Int) -> Int)?"))
+  let funcs = find_file(out_keep.files, "chunk_000/funcs.mbt").unwrap()
+  // Even though func 0 and func 1 are in the same chunk, call to helper must go via rt.fn_sig_0[0]
+  assert_true(funcs.contains("(rt.fn_sig_0[0])(rt, l_0)"))
+  let reg = find_file(out_keep.files, "boot/register.mbt").unwrap()
+  assert_true(reg.contains("fn apply_overrides("))
+  assert_true(reg.contains("match overrides.helper"))
+
+  // Drop overridden body
+  let cfg_drop : @wasm2moon.TranspileConfig = {
+    ..@wasm2moon.TranspileConfig::default("test/ov_drop"),
+    override_funcs: ["helper"],
+    drop_overridden_bodies: true,
+  }
+  let out_drop = @wasm2moon.transpile(m, cfg_drop)
+  assert_eq(out_drop.stats.num_overridden_funcs, 1)
+  assert_eq(out_drop.stats.num_defined_funcs, 1)
+  let reg_drop = find_file(out_drop.files, "boot/register.mbt").unwrap()
+  assert_true(reg_drop.contains("unimplemented override: helper"))
+}
+
+///|
+test "snapshot and restore APIs are emitted in rt and boot" {
+  // Module with 1 i32 global, 1 i64 global, 1 memory, 1 func
+  let type_sec = [1, 0x60, 0, 1, 0x7F]
+  let func_sec = [1, 0]
+  let mem_sec = [1, 0x00, 1]
+  let global_sec = [
+    2, 0x7F, 1, 0x41, 7, 0x0B, // mut i32 = 7
+     0x7E, 1, 0x42, 42, 0x0B, // mut i64 = 42
+  ]
+  let export_sec = [1, 3, 0x67, 0x65, 0x74, 0x00, 0]
+  let f0 = [0, 0x23, 0, 0x0B]
+  let code_sec : Array[Int32] = [1, f0.length()]
+  for b in f0 {
+    code_sec.push(b)
+  }
+  let wasm = make_wasm([
+    (1, type_sec),
+    (3, func_sec),
+    (5, mem_sec),
+    (6, global_sec),
+    (7, export_sec),
+    (10, code_sec),
+  ])
+  let m = @wasm2moon.decode(wasm)
+  let out = @wasm2moon.transpile(
+    m,
+    @wasm2moon.TranspileConfig::default("test/snap"),
+  )
+  let rt_mbt = find_file(out.files, "rt/runtime.mbt").unwrap()
+  assert_true(rt_mbt.contains("pub(all) struct Snapshot"))
+  assert_true(rt_mbt.contains("pub fn Runtime::snapshot("))
+  assert_true(rt_mbt.contains("pub fn Runtime::restore("))
+  assert_true(rt_mbt.contains("pub fn Snapshot::to_bytes("))
+  assert_true(rt_mbt.contains("pub fn Snapshot::from_bytes("))
+  assert_true(rt_mbt.contains("snap_push_i64"))
+  let boot_mod = find_file(out.files, "boot/module.mbt").unwrap()
+  assert_true(boot_mod.contains("pub fn Module::snapshot("))
+  assert_true(boot_mod.contains("pub fn Module::restore("))
 }

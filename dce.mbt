@@ -16,9 +16,12 @@ fn collect_instr_refs(instrs : Array[Instr], out : Array[Int32]) -> Unit {
 ///|
 /// Computes the set of reachable Wasm function indices starting from exports,
 /// start function, element segments (indirect call tables), and global inits.
+/// Functions in `skip_body_fidxs` are kept reachable if referenced, but their
+/// bodies are not traversed (used when overridden bodies are dropped).
 fn compute_reachable_funcs(
   m : WasmModule,
   num_imported_funcs : Int32,
+  skip_body_fidxs : Map[Int32, Bool],
 ) -> FixedArray[Bool] {
   let total = num_imported_funcs + m.codes.length()
   let visited = FixedArray::make(total, false)
@@ -61,7 +64,7 @@ fn compute_reachable_funcs(
   while head < queue.length() {
     let fidx = queue[head]
     head += 1
-    if fidx >= num_imported_funcs {
+    if fidx >= num_imported_funcs && !skip_body_fidxs.contains(fidx) {
       let def_idx = fidx - num_imported_funcs
       refs.clear()
       collect_instr_refs(m.codes[def_idx].body, refs)
