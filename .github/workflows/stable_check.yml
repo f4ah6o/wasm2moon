@@ -29,7 +29,7 @@ jobs:
           MOONBIT_INSTALL_VERSION: latest
         run: |
           $ErrorActionPreference = "Stop"
-          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+          [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::Tls12
           $maxAttempts = 4
           for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
             try {
@@ -121,6 +121,7 @@ jobs:
             --target both \
             --filter "${CORE_SPEC_FILTER}" \
             --batch-size 16 \
+            --fail-on-target-diff \
             --baseline tools/spec_runner/core_baseline.json
 
       - name: Run external data split differential check (js vs native)
