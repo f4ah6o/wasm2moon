@@ -50,19 +50,132 @@ fn parse_int_or(s : String, fallback : Int32) -> Int32 {
 }
 
 ///|
+fn push_csv(dst : Array[String], raw : String) -> Unit {
+  let sb = StringBuilder(capacity=raw.length())
+  for ch in raw {
+    if ch == ',' {
+      let item = sb.to_string()
+      if item.length() > 0 {
+        dst.push(item)
+      }
+      sb.reset()
+    } else {
+      sb.write_char(ch)
+    }
+  }
+  let last = sb.to_string()
+  if last.length() > 0 {
+    dst.push(last)
+  }
+}
+
+///|
+fn print_usage() -> Unit {
+  println(
+    "Usage: wasm2moon <input.wasm> <out_dir> [mod_name] [chunk_size] [options]",
+  )
+  println("Options:")
+  println("  --mod-name <name>         Generated MoonBit module name")
+  println(
+    "  --chunk-size <n>          Functions per chunk package (default: 250)",
+  )
+  println(
+    "  --override <name[,name]>  Allow overriding Wasm func by name/export",
+  )
+  println(
+    "  --drop-overridden         Drop generated bodies of overridden funcs",
+  )
+  println("  --inline-data             Inline all data segments (no data.bin)")
+  println(
+    "  --data-threshold <bytes>  External data.bin threshold (default: 65536)",
+  )
+  println("  --no-dce                  Disable dead code elimination")
+}
+
+///|
 fn main {
   let args = @env.args()
-  if args.length() < 3 {
-    println("Usage: wasm2moon <input.wasm> <out_dir> [mod_name] [chunk_size]")
+  let positional : Array[String] = []
+  let mut mod_name_opt : String? = None
+  let mut chunk_size_opt : Int32? = None
+  let mut external_data_threshold : Int32 = 65536
+  let mut enable_dce = true
+  let override_funcs : Array[String] = []
+  let mut drop_overridden_bodies = false
+
+  let mut i = 1
+  while i < args.length() {
+    let a = args[i]
+    if a == "-h" || a == "--help" {
+      print_usage()
+      return
+    } else if a == "--override" {
+      if i + 1 >= args.length() {
+        println("error: --override requires a value")
+        return
+      }
+      i += 1
+      push_csv(override_funcs, args[i])
+    } else if a == "--drop-overridden" {
+      drop_overridden_bodies = true
+    } else if a == "--inline-data" {
+      external_data_threshold = 2147483647
+    } else if a == "--data-threshold" {
+      if i + 1 >= args.length() {
+        println("error: --data-threshold requires a value")
+        return
+      }
+      i += 1
+      external_data_threshold = parse_int_or(args[i], 65536)
+    } else if a == "--no-dce" {
+      enable_dce = false
+    } else if a == "--mod-name" {
+      if i + 1 >= args.length() {
+        println("error: --mod-name requires a value")
+        return
+      }
+      i += 1
+      mod_name_opt = Some(args[i])
+    } else if a == "--chunk-size" {
+      if i + 1 >= args.length() {
+        println("error: --chunk-size requires a value")
+        return
+      }
+      i += 1
+      chunk_size_opt = Some(parse_int_or(args[i], 250))
+    } else if a.has_prefix("--") {
+      println("error: unknown option \{a}")
+      print_usage()
+      return
+    } else {
+      positional.push(a)
+    }
+    i += 1
+  }
+
+  if positional.length() < 2 {
+    print_usage()
     return
   }
-  let in_path = args[1]
-  let out_dir = args[2]
-  let mod_name = if args.length() >= 4 { args[3] } else { "wasm2moon/gen" }
-  let chunk_size = if args.length() >= 5 {
-    parse_int_or(args[4], 250)
-  } else {
-    250
+  let in_path = positional[0]
+  let out_dir = positional[1]
+  let mod_name = match mod_name_opt {
+    Some(n) => n
+    None =>
+      if positional.length() >= 3 {
+        positional[2]
+      } else {
+        "wasm2moon/gen"
+      }
+  }
+  let chunk_size = match chunk_size_opt {
+    Some(n) => n
+    None =>
+      if positional.length() >= 4 {
+        parse_int_or(positional[3], 250)
+      } else {
+        250
+      }
   }
 
   let raw = w2m_read_file(str_to_utf8(in_path))
@@ -78,8 +191,10 @@ fn main {
     let cfg : @w2m.TranspileConfig = {
       mod_name,
       chunk_size,
-      external_data_threshold: 65536,
-      enable_dce: true,
+      external_data_threshold,
+      enable_dce,
+      override_funcs,
+      drop_overridden_bodies,
     }
     let out = @w2m.transpile(m, cfg)
     for f in out.files {
@@ -103,7 +218,7 @@ fn main {
       None => ()
     }
     println(
-      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, sigs=\{out.stats.num_canonical_sigs})",
+      "Generated \{out.files.length()} files in \{out_dir} (chunks=\{out.stats.num_chunks}, live_funcs=\{out.stats.num_defined_funcs}, dropped_funcs=\{out.stats.num_dropped_funcs}, overridden=\{out.stats.num_overridden_funcs}, sigs=\{out.stats.num_canonical_sigs})",
     )
   } catch {
     e => println("error: \{e}")

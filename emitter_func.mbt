@@ -3,9 +3,10 @@ priv struct FuncPlan {
   wasm_idx : Int32
   sig_id : Int32
   slot_in_sig : Int32
-  chunk_id : Int32 // -1 for imported, -2 for dead/dropped
+  chunk_id : Int32 // -1 for imported, -2 for dead/dropped, -3 for overridden w/ dropped body
   mbt_name : String
   import_field : String? // field name on Host struct if imported
+  override_field : String? // field name on Overrides struct if overridable
 }
 
 ///|
@@ -14,6 +15,7 @@ priv struct ModulePlan {
   chunk_size : Int32
   num_chunks : Int32
   num_dropped_funcs : Int32
+  num_overridden_funcs : Int32
   reachable_def_indices : Array[Int32]
   canonical_sigs : Array[FuncType]
   type_to_sig : Array[Int32] // wasm type_idx -> canonical sig_id
@@ -90,6 +92,7 @@ fn build_module_plan(
           chunk_id: -1,
           mbt_name: "imp_" + fidx.to_string(),
           import_field: Some(field),
+          override_field: None,
         })
       }
       Memory(lim) => {
@@ -126,32 +129,115 @@ fn build_module_plan(
 
   let chunk_size = if cfg.chunk_size <= 0 { 250 } else { cfg.chunk_size }
   let num_defined = m.func_type_indices.length()
+
+  let override_set : Map[String, Bool] = Map([])
+  for name in cfg.override_funcs {
+    override_set[name] = true
+  }
+  let export_func_names : Map[Int32, Array[String]] = Map([])
+  for exp in m.exports {
+    match exp.kind {
+      Func =>
+        match export_func_names.get(exp.index) {
+          Some(arr) => arr.push(exp.name)
+          None => export_func_names[exp.index] = [exp.name]
+        }
+      _ => ()
+    }
+  }
+  let matched_overrides : Map[Int32, String] = Map([])
+  let skip_body_fidxs : Map[Int32, Bool] = Map([])
+  if override_set.length() > 0 {
+    for i = 0; i < num_defined; i = i + 1 {
+      let fidx = num_imported_funcs + i
+      let mut hit : String? = None
+      match m.func_names.get(fidx) {
+        Some(n) => if override_set.contains(n) { hit = Some(n) }
+        None => ()
+      }
+      if hit is None {
+        match export_func_names.get(fidx) {
+          Some(names) =>
+            for n in names {
+              if override_set.contains(n) {
+                hit = Some(n)
+                break
+              }
+            }
+          None => ()
+        }
+      }
+      match hit {
+        Some(n) => {
+          matched_overrides[fidx] = n
+          if cfg.drop_overridden_bodies {
+            skip_body_fidxs[fidx] = true
+          }
+        }
+        None => ()
+      }
+    }
+  }
+
   let reachable = if cfg.enable_dce {
-    compute_reachable_funcs(m, num_imported_funcs)
+    compute_reachable_funcs(m, num_imported_funcs, skip_body_fidxs)
   } else {
     FixedArray::make(num_imported_funcs + num_defined, true)
   }
   let reachable_def_indices : Array[Int32] = []
+  let used_override_fields : Map[String, Int32] = Map([])
   let mut num_dropped_funcs = 0
+  let mut num_overridden_funcs = 0
 
   for i = 0; i < num_defined; i = i + 1 {
     let fidx = num_imported_funcs + i
     let tidx = m.func_type_indices[i]
     let sid = type_to_sig[tidx]
     if reachable[fidx] {
-      let live_idx = reachable_def_indices.length()
-      reachable_def_indices.push(i)
       let slot = sig_counts[sid]
       sig_counts[sid] = slot + 1
-      let chunk_id = live_idx / chunk_size
-      funcs.push({
-        wasm_idx: fidx,
-        sig_id: sid,
-        slot_in_sig: slot,
-        chunk_id,
-        mbt_name: "f_" + fidx.to_string(),
-        import_field: None,
-      })
+      let override_field : String? = match matched_overrides.get(fidx) {
+        Some(raw_name) => {
+          num_overridden_funcs += 1
+          let base = sanitize_ident(raw_name)
+          let field = match used_override_fields.get(base) {
+            None => {
+              used_override_fields[base] = 1
+              base
+            }
+            Some(c) => {
+              used_override_fields[base] = c + 1
+              base + "_" + c.to_string()
+            }
+          }
+          Some(field)
+        }
+        None => None
+      }
+      if override_field is Some(_) && cfg.drop_overridden_bodies {
+        funcs.push({
+          wasm_idx: fidx,
+          sig_id: sid,
+          slot_in_sig: slot,
+          chunk_id: -3,
+          mbt_name: "f_" + fidx.to_string(),
+          import_field: None,
+          override_field,
+        })
+      } else {
+        let live_idx = reachable_def_indices.length()
+        reachable_def_indices.push(i)
+        let chunk_id = live_idx / chunk_size
+        funcs.push({
+          wasm_idx: fidx,
+          sig_id: sid,
+          slot_in_sig: slot,
+          chunk_id,
+          mbt_name: "f_" + fidx.to_string(),
+          import_field: None,
+          override_field,
+        })
+      }
     } else {
       num_dropped_funcs += 1
       funcs.push({
@@ -161,6 +247,7 @@ fn build_module_plan(
         chunk_id: -2,
         mbt_name: "f_" + fidx.to_string(),
         import_field: None,
+        override_field: None,
       })
     }
   }
@@ -182,6 +269,7 @@ fn build_module_plan(
     chunk_size,
     num_chunks,
     num_dropped_funcs,
+    num_overridden_funcs,
     reachable_def_indices,
     canonical_sigs,
     type_to_sig,
@@ -440,12 +528,12 @@ fn FuncEmitter::emit_call_expr(
   }
   let fp = self.plan.funcs[fidx]
   let sb = StringBuilder(capacity=64)
-  if fp.chunk_id == self.cur_chunk {
+  if fp.chunk_id == self.cur_chunk && fp.override_field is None {
     // Direct intra-chunk call
     sb.write_string(fp.mbt_name)
     sb.write_string("(rt")
   } else {
-    // Cross-chunk or imported call via rt.fn_sig_K
+    // Cross-chunk, imported, or overridable call via rt.fn_sig_K
     sb.write_string("(rt.fn_sig_\{fp.sig_id}[\{fp.slot_in_sig}])(rt")
   }
   for a in args {
