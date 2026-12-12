@@ -8,6 +8,7 @@ struct RunnerArgs {
   external_data_threshold : Int32
   check_negative : Bool
   fail_on_target_diff : Bool
+  strict_f32_snan : Bool
   out_json : String
   baseline : String
   write_baseline : String
@@ -17,7 +18,7 @@ struct RunnerArgs {
 ///|
 fn print_usage() -> Unit {
   println(
-    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native|both] [--filter a,b] [--jobs N] [--batch-size N] [--external-data-threshold N] [--check-negative] [--fail-on-target-diff] [--out-json FILE] [--baseline FILE] [--write-baseline FILE]",
+    "Usage: moon run tools/spec_runner -- [--spec-json-dir DIR] [--target js|native|both] [--filter a,b] [--jobs N] [--batch-size N] [--external-data-threshold N] [--check-negative] [--fail-on-target-diff] [--strict-f32-snan] [--out-json FILE] [--baseline FILE] [--write-baseline FILE]",
   )
 }
 
@@ -56,6 +57,7 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
   let mut external_data_threshold = 2147483647
   let mut check_negative = false
   let mut fail_on_target_diff = false
+  let mut strict_f32_snan = false
   let mut out_json = ""
   let mut baseline = ""
   let mut write_baseline = ""
@@ -118,6 +120,8 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
       check_negative = true
     } else if a == "--fail-on-target-diff" {
       fail_on_target_diff = true
+    } else if a == "--strict-f32-snan" {
+      strict_f32_snan = true
     } else if a == "--out-json" {
       if i + 1 >= args.length() {
         return Err("error: --out-json requires a value")
@@ -151,6 +155,7 @@ fn parse_args(args : Array[String]) -> Result[RunnerArgs, String] {
     external_data_threshold,
     check_negative,
     fail_on_target_diff,
+    strict_f32_snan,
     out_json,
     baseline,
     write_baseline,
@@ -366,7 +371,38 @@ fn fmt_arg(arg : Json) -> String? {
 }
 
 ///|
-fn fmt_check(var_name : String, exp : Json) -> String? {
+/// Returns true when `bits` is an IEEE-754 binary32 signaling NaN:
+/// exponent all 1s (`0x7F800000`), quiet bit (`0x00400000`) clear,
+/// and non-zero payload (`0x003FFFFF`).
+fn is_f32_snan(bits : Int32) -> Bool {
+  (bits & 0x7FC00000) == 0x7F800000 && (bits & 0x003FFFFF) != 0
+}
+
+///|
+fn has_matching_f32_snan_arg(raw_args : Array[Json], bits : Int32) -> Bool {
+  if !is_f32_snan(bits) {
+    return false
+  }
+  for a in raw_args {
+    match a {
+      Object(obj) =>
+        match (json_get_string(obj, "type"), json_get_string(obj, "value")) {
+          (Some("f32"), Some(s)) => if to_i32_signed(s) == bits { return true }
+          _ => ()
+        }
+      _ => ()
+    }
+  }
+  false
+}
+
+///|
+fn fmt_check(
+  var_name : String,
+  exp : Json,
+  raw_args : Array[Json],
+  strict_f32_snan : Bool,
+) -> String? {
   match exp {
     Object(obj) => {
       let t = match json_get_string(obj, "type") {
@@ -377,7 +413,17 @@ fn fmt_check(var_name : String, exp : Json) -> String? {
       match t {
         "i32" =>
           match v {
-            Some(s) => Some("(\{var_name} == \{to_i32_signed(s)})")
+            Some(s) => {
+              let bits = to_i32_signed(s)
+              if !strict_f32_snan && has_matching_f32_snan_arg(raw_args, bits) {
+                let quiet = bits | 0x00400000
+                Some(
+                  "(\{var_name} == \{bits} || (_host_quiets_f32_snan && \{var_name} == \{quiet}))",
+                )
+              } else {
+                Some("(\{var_name} == \{bits})")
+              }
+            }
             None => None
           }
         "i64" =>
@@ -395,8 +441,17 @@ fn fmt_check(var_name : String, exp : Json) -> String? {
               Some(
                 "((\{var_name}.reinterpret_as_int() & 0x7FC00000) == 0x7FC00000)",
               )
-            Some(s) =>
-              Some("(\{var_name}.reinterpret_as_int() == \{to_i32_signed(s)})")
+            Some(s) => {
+              let bits = to_i32_signed(s)
+              if !strict_f32_snan && is_f32_snan(bits) {
+                let quiet = bits | 0x00400000
+                Some(
+                  "(\{var_name}.reinterpret_as_int() == \{bits} || (_host_quiets_f32_snan && \{var_name}.reinterpret_as_int() == \{quiet}))",
+                )
+              } else {
+                Some("(\{var_name}.reinterpret_as_int() == \{bits})")
+              }
+            }
             None => None
           }
         "f64" =>
@@ -741,6 +796,7 @@ fn apply_batch_output(combined : String, results : Array[ModuleResult]) -> Bool 
 fn prepare_module(
   task : ModuleTask,
   external_data_threshold : Int32,
+  strict_f32_snan : Bool,
 ) -> (ModuleResult, PreparedModule?) {
   let mod_id = "\{task.wast_name}_m\{task.mod_idx}"
   let res = ModuleResult::new(mod_id)
@@ -847,6 +903,10 @@ fn prepare_module(
   lines.push("  let m = \{mod_ctor}")
   lines.push("  ignore(m)")
   lines.push("  let fails : Array[String] = []")
+  lines.push(
+    "  let _host_quiets_f32_snan = Float::reinterpret_from_int(0x7FA00000).reinterpret_as_int() == 0x7FE00000",
+  )
+  lines.push("  ignore(_host_quiets_f32_snan)")
 
   let prior_calls : Array[String] = []
   let trap_tests : Array[String] = []
@@ -895,8 +955,12 @@ fn prepare_module(
       Some(s) => s
       None => continue
     }
+    let raw_args = if atype == "invoke" {
+      json_get_array(act, "args")
+    } else {
+      []
+    }
     let call_expr = if atype == "invoke" {
-      let raw_args = json_get_array(act, "args")
       let fmt_args : Array[String] = []
       let mut bad_arg = false
       for a in raw_args {
@@ -941,7 +1005,7 @@ fn prepare_module(
         }
       } else if expected.length() == 1 {
         let vname = "_r\{ret_idx}"
-        match fmt_check(vname, expected[0]) {
+        match fmt_check(vname, expected[0], raw_args, strict_f32_snan) {
           None => {
             res.ret_skip += 1
             res.ret_total -= 1
@@ -962,7 +1026,7 @@ fn prepare_module(
         for k = 0; k < expected.length(); k = k + 1 {
           let vn = "_r\{ret_idx}_\{k}"
           vnames.push(vn)
-          match fmt_check(vn, expected[k]) {
+          match fmt_check(vn, expected[k], raw_args, strict_f32_snan) {
             Some(chk) => chks.push(chk)
             None => {
               bad_chk = true
@@ -1670,7 +1734,11 @@ fn main {
   let prepared : Array[PreparedModule] = []
 
   for task in tasks {
-    let (res, prep_opt) = prepare_module(task, args.external_data_threshold)
+    let (res, prep_opt) = prepare_module(
+      task,
+      args.external_data_threshold,
+      args.strict_f32_snan,
+    )
     match prep_opt {
       Some(p) => prepared.push(p)
       None => static_results.push(res)
