@@ -1,0 +1,15 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "f4ah6o/wasm2moon/tools/build_split_js"
+
+// Values
+
+// Errors
+
+// Types and methods
+type ActiveJsProc
+
+type JsChunkJob
+
+// Type aliases
+
+// Traits

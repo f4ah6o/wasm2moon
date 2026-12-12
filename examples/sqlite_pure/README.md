@@ -13,13 +13,13 @@ Transpiles the official `@sqlite.org/sqlite-wasm` (`dist/sqlite3.wasm`, 889 KB, 
 Requires only `curl` and `moon` (no C compiler or Emscripten SDK needed).
 
 ```bash
-./examples/sqlite_pure/build.sh /tmp/sqlite_pure
+moon run tools/build_example -- sqlite /tmp/sqlite_pure
 ```
 
 To use a local `sqlite3.wasm` binary instead of downloading from unpkg:
 
 ```bash
-SQLITE_WASM=/path/to/sqlite3.wasm ./examples/sqlite_pure/build.sh /tmp/sqlite_pure
+SQLITE_WASM=/path/to/sqlite3.wasm moon run tools/build_example -- sqlite /tmp/sqlite_pure
 ```
 
 ## API
