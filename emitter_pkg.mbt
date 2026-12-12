@@ -33,14 +33,14 @@ fn chunk_pkg_name(chunk_id : Int32) -> String {
 }
 
 ///|
-fn emit_bytes_literal(b : Bytes) -> String {
-  let sb = StringBuilder(capacity=b.length() * 4 + 4)
+fn emit_bytes_literal_slice(b : Bytes, start : Int32, len : Int32) -> String {
+  let sb = StringBuilder(capacity=len * 4 + 4)
   sb.write_string("b\"")
-  for i = 0; i < b.length(); i = i + 1 {
-    let v = b[i].to_int()
+  let hex = "0123456789abcdef"
+  for i = 0; i < len; i = i + 1 {
+    let v = b[start + i].to_int()
     let hi = (v >> 4) & 0xF
     let lo = v & 0xF
-    let hex = "0123456789abcdef"
     sb.write_string("\\x")
     sb.write_char(hex[hi].to_int().unsafe_to_char())
     sb.write_char(hex[lo].to_int().unsafe_to_char())
@@ -824,13 +824,55 @@ fn emit_boot_files(
         }
       }
     } else {
-      let lit = emit_bytes_literal(seg.data)
+      let inline_chunk = 2048
+      let total_len = seg.data.length()
       match seg.mode {
         Active(_, offset_expr) => {
           let mem_off = eval_const_i32(offset_expr)
-          reg.write_string("  rt.mem.write_bytes(\{mem_off}, \{lit})\n")
+          if total_len == 0 {
+            ()
+          } else {
+            let mut off = 0
+            while off < total_len {
+              let n = if total_len - off < inline_chunk {
+                total_len - off
+              } else {
+                inline_chunk
+              }
+              let lit = emit_bytes_literal_slice(seg.data, off, n)
+              let dst = mem_off + off
+              reg.write_string("  rt.mem.write_bytes(\{dst}, \{lit})\n")
+              off = off + n
+            }
+          }
         }
-        Passive => reg.write_string("  rt.data_segs[\{i}] = \{lit}\n")
+        Passive =>
+          if total_len <= inline_chunk {
+            let lit = emit_bytes_literal_slice(seg.data, 0, total_len)
+            reg.write_string("  rt.data_segs[\{i}] = \{lit}\n")
+          } else {
+            reg.write_string("  {\n")
+            reg.write_string(
+              "    let buf = FixedArray::make(\{total_len}, b'\\x00')\n",
+            )
+            let mut off = 0
+            while off < total_len {
+              let n = if total_len - off < inline_chunk {
+                total_len - off
+              } else {
+                inline_chunk
+              }
+              let lit = emit_bytes_literal_slice(seg.data, off, n)
+              reg.write_string(
+                "    let c = \{lit}; for k = 0; k < \{n}; k = k + 1 { buf[\{off} + k] = c[k] }\n",
+              )
+              off = off + n
+            }
+            reg.write_string(
+              "    rt.data_segs[\{i}] = Bytes::from_array(buf)\n",
+            )
+            reg.write_string("  }\n")
+          }
       }
     }
   }

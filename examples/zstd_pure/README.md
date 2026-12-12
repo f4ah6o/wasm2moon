@@ -1,0 +1,19 @@
+# Pure MoonBit zstd (`wasm2moon` example)
+
+Transpiles upstream `facebook/zstd` (`lib/common`, `lib/compress`, `lib/decompress`) via `clang --target=wasm32-wasi` + `wasm2moon --inline-data` into a 100% Pure MoonBit package with **0 host imports**, **0 C FFI**, and **0 Wasm runtime**.
+
+## Build & Test (all 4 targets: `wasm`, `wasm-gc`, `js`, `native`)
+
+Requires `clang`, `lld` (`wasm-ld`), `wasi-libc`, and `moon`.
+
+```bash
+./examples/zstd_pure/build.sh /tmp/zstd_pure
+```
+
+## API
+
+```moonbit
+let z = @zstd.Zstd::new()
+let compressed = z.compress(b"hello world", level=3).unwrap()
+let restored = z.decompress(compressed).unwrap()
+```

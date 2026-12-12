@@ -1,0 +1,5 @@
+import {
+  "quickjs_pure/boot",
+  "quickjs_pure/rt",
+  "moonbitlang/core/encoding/utf8",
+}
